@@ -527,6 +527,15 @@ pub(in crate::probe) unsafe fn bring_up(
         }
     }
     let attached = &mut devices.usb4_hosts;
+    // Skipped when no attached host is software-managed (none attached, or
+    // firmware runs them all): no domain of ours comes up, so there is no
+    // quiet to wait for, where such a PC spent QUIET_MS here.
+    let managed = attached
+        .iter()
+        .any(|host| matches!(host.connection(), Connection::Software { .. }));
+    if !managed {
+        return hosts;
+    }
     let Ok(start) = clock.try_now_us() else {
         return hosts;
     };
