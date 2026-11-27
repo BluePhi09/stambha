@@ -133,6 +133,7 @@ impl ParseState<'_> {
                 }
             }
             STORE_ESP => options.store_esp = true,
+            IO_CSTATES => options.io_cstates = true,
             "--lid" => {
                 if options.lid.is_some() {
                     return Err(Error::DuplicateLid);
