@@ -1869,6 +1869,9 @@ pub struct Selection<'a> {
     pub preboot: Option<&'a Target>,
     /// The translation store, by its GUID; left out when it cannot open.
     pub store: Option<Guid>,
+    /// With `--store-esp`, admit the translation and pipeline store on an EFI
+    /// system partition (`Named::Host`); off by default (`Named::Unique`).
+    pub store_esp: bool,
     /// The USB's boot log, by its GUID; left out when it cannot open.
     pub log: Option<Guid>,
     /// Required host-owned durable FDR file volume, when explicitly staged.
@@ -1927,6 +1930,7 @@ pub unsafe fn open(
         medium,
         preboot,
         store,
+        store_esp,
         log,
         fdr,
         journal,
@@ -2376,10 +2380,17 @@ pub unsafe fn open(
         .collect();
     let required = named.len();
     let mut optional: Vec<(Named, Optional)> = store
-        // Like `log` and `fdr`, the store only reads and writes preallocated
-        // file runs on its FAT32 volume and is never handed to the guest, so
-        // it may live on an EFI system partition alongside Stambha itself.
-        .map(|guid| (Named::Host(guid), Optional::Store))
+        // By default `Optional::Store` uses `Named::Unique` so an internal ESP
+        // shared with another OS is not written unasked; `--store-esp` opts
+        // into `Named::Host`, like `log` and `fdr`.
+        .map(|guid| {
+            let named = if store_esp {
+                Named::Host(guid)
+            } else {
+                Named::Unique(guid)
+            };
+            (named, Optional::Store)
+        })
         .into_iter()
         .chain(log.map(|guid| (Named::Host(guid), Optional::Log)))
         .collect();
