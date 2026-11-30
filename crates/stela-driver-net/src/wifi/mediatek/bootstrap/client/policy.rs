@@ -609,11 +609,11 @@ unsafe impl reg::OsPolicy for Os {
 }
 impl Check<'_> {
     fn receive(&self, ch: Channel) -> bool {
+        // As the snapshot was checked: a channel two adjacent rules hold
+        // together (5 GHz channel 144 in the EU) is enabled, as handle_channel
+        // enables it, though no single rule holds it.
         self.snapshot.get(ch).is_some()
-            && self
-                .country
-                .rule(u32::from(ch.frequency_mhz) * 1000, 20_000)
-                .is_some()
+            && self.country.channel(ch.frequency_mhz).flags & reg::channel::DISABLED == 0
     }
     fn tx(&self, ch: Channel, probe: bool) -> bool {
         if self.revoked {

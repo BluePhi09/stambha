@@ -481,6 +481,41 @@ fn a_domain_wider_than_its_country_is_refused_at_attachment() {
     finish_stop(&mut corrected, &model);
 }
 #[test]
+fn a_channel_two_adjacent_rules_hold_is_scanned() {
+    if crate::test_process::isolate_model() {
+        return;
+    }
+    // Channel 48 (5230-5250 MHz) straddles 5240 MHz, as AT's channel 144
+    // straddles 5725 MHz; was refused as Scan(Regulatory) on every scan.
+    let split = country_of(&[
+        (2_400_000, 2_500_000, 80_000, 3000, 0),
+        (5_150_000, 5_240_000, 80_000, 3000, 0),
+        (5_240_000, 5_350_000, 80_000, 3000, 0),
+    ]);
+    let five = split.channel(5240).flags;
+    assert_eq!(five & channel::DISABLED, 0);
+    let (client, model) = setup_modern_bands(Chip::Mt7925, false, CHANNEL, five, None);
+    let mut driver = ManagedClient::new(client, split, Environment::Indoor).unwrap();
+    let straddling = Channel {
+        band: Band::Ghz5,
+        number: 48,
+        frequency_mhz: 5240,
+    };
+    driver
+        .begin_scan(
+            scan::Request::new(vec![CHANNEL, straddling], vec![], vec![]).unwrap(),
+            0,
+            1000,
+        )
+        .unwrap();
+    driver.revoke().unwrap();
+    done(&model);
+    driver.poll(2, &Source).unwrap();
+    // SAFETY: modeled terminal/notifications/DMA drained.
+    unsafe { driver.retire_scan_after_drain() }.unwrap();
+    finish_stop(&mut driver, &model);
+}
+#[test]
 fn unequal_wide_power_rows_refuse_split_eirp_rules_before_configuration() {
     if crate::test_process::isolate_model() {
         return;
