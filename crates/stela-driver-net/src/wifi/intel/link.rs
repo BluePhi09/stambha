@@ -271,6 +271,35 @@ impl<Q: BootIo, B: BiosIo> Kept for Stage<Q, B> {
 }
 
 impl<Q: BootIo, B: BiosIo> Stage<Q, B> {
+    fn name(&self) -> &'static str {
+        match self {
+            Stage::Rom(_) => "rom",
+            Stage::Pnvm(_) => "pnvm",
+            Stage::Nvm(_) => "nvm",
+            Stage::Radio(_) => "radio",
+            Stage::Lari(_) => "lari",
+            Stage::Setup(_) => "setup",
+            Stage::Mcc(_) => "mcc",
+            Stage::ScanConfiguration(_) => "scan_config",
+            Stage::Board(_) => "board",
+            Stage::Country(_) => "country",
+            Stage::Mac(_) => "mac",
+            Stage::Scan(_) => "scan",
+            Stage::Phy(_) => "phy",
+            Stage::Power(_) => "power",
+            Stage::Link(_) => "link",
+            Stage::Peer(_) => "peer",
+            Stage::Queue(_) => "queue",
+            Stage::Coexistence(_) => "coex",
+            Stage::Ready(_) => "ready",
+            Stage::Removing(_) => "removing",
+            Stage::Unlinking(_) => "unlinking",
+            Stage::Unbinding(_) => "unbinding",
+            Stage::Failed { .. } => "failed",
+            Stage::Moving => "moving",
+        }
+    }
+
     fn owner(&mut self) -> Option<&mut dyn Kept> {
         let owner: &mut dyn Kept = match self {
             Stage::Rom(owner) | Stage::Pnvm(owner) => owner.as_mut(),
@@ -823,6 +852,7 @@ impl<Q: BootIo, B: BiosIo> Wifi<Q, B> {
                     // the lease, and no other path publishes to this function.
                     match unsafe { mac.begin_scan() } {
                         Ok(mut scan) => {
+                            scan.defer_country_updates();
                             self.client.channels = scan.regulated_channels();
                             self.chains = scan.chains();
                             self.eht = scan.eht_limits();
@@ -864,8 +894,12 @@ impl<Q: BootIo, B: BiosIo> Wifi<Q, B> {
                                 id: affiliation.link_id,
                             })
                         });
+                        let beacon_interval = self
+                            .selected
+                            .as_ref()
+                            .map_or(0, |selected| selected.bss.beacon_interval);
                         // SAFETY: the same regulatory service and requester remain.
-                        match unsafe { power.begin_mld_link(link) } {
+                        match unsafe { power.begin_mld_link(link, beacon_interval) } {
                             Ok(link) => Ok(Stage::Link(Box::new(link))),
                             Err(power) => Err((Error::Refused("link"), power as Box<dyn Kept>)),
                         }

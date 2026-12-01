@@ -819,12 +819,18 @@ impl<Q: BootIo, B: BiosIo> Wifi<Q, B> {
         };
         let mac_version = version_of(firmware, commands::MAC_CONFIG);
         let power_version = version_of(firmware, commands::MAC_POWER);
+        let has_link_he = link_he(context).is_some();
         let client = &mut self.client;
         for (id, bytes) in phy {
             client.command(id, bytes);
         }
         client.command(commands::MAC_CONFIG, commands::mac_config(mac_version, mac));
-        client.command(commands::LINK_CONFIG, commands_of_link.link);
+        let pre_assoc_link = if has_link_he {
+            commands::without_he(commands_of_link.link.clone())
+        } else {
+            commands_of_link.link.clone()
+        };
+        client.command(commands::LINK_CONFIG, pre_assoc_link);
         client.command(commands::RATE_CONFIG, commands_of_link.rates);
         client.command(commands::STATION_CONFIG, commands_of_link.peer);
         client.command(
@@ -838,6 +844,9 @@ impl<Q: BootIo, B: BiosIo> Wifi<Q, B> {
                 },
             ),
         );
+        if has_link_he {
+            client.command(commands::LINK_CONFIG, commands::he_only(commands_of_link.link));
+        }
         if !fifo_offloaded {
             client.command(commands::SMART_FIFO, commands::smart_fifo(negotiated));
         }
@@ -2193,6 +2202,17 @@ impl<Q: BootIo, B: BiosIo> Link for Wifi<Q, B> {
     }
     fn receive(&mut self) -> Result<Option<Vec<u8>>, LinkError> {
         Ok(self.client.received.pop_front())
+    }
+    fn diagnostic(&mut self) -> Option<String> {
+        Some(format!(
+            "iwlwifi phase={:?} stage={} error={:?} restarts={} port_open={} observed={}",
+            self.phase(),
+            self.stage.name(),
+            self.error,
+            self.restart.attempts.count,
+            self.client.port_open,
+            self.client.observed.len(),
+        ))
     }
 }
 
