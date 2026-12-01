@@ -257,3 +257,37 @@ fn alias_table_prune_threshold_grows_geometrically_and_shrinks_after_eviction() 
     assert!(after_slots < bound);
     assert_eq!(after_next, bound);
 }
+
+#[test]
+fn shared_block_same_page_exit_to_unshared_target_settles_through_relative_tail() {
+    // B +0x10 at offset 0 (position independent) -> MRS X0, SCTLR_EL1 at offset 0x10 (not shared).
+    const B_PLUS_16: u32 = 0x1400_0004;
+    const MRS_X0_SCTLR_EL1: u32 = 0xd538_1000;
+    let mut machine = two_mappings(true);
+    machine.host.ram[..4].copy_from_slice(&B_PLUS_16.to_le_bytes());
+    machine.host.ram[0x10..0x14].copy_from_slice(&MRS_X0_SCTLR_EL1.to_le_bytes());
+
+    let Ok(Fetched::Block(owner)) = machine.fetch_block(BASE, false) else {
+        panic!("shared source block");
+    };
+    let Ok(Fetched::Block(target)) = machine.fetch_block(BASE + 0x10, false) else {
+        panic!("unshared target block");
+    };
+    assert!(machine.code.blocks[owner].marks.independent());
+    assert!(!machine.code.blocks[target].marks.shared());
+
+    // First link settles the exit through a relative lookup tail instead of
+    // leaving it unlinked forever.
+    assert!(machine.link(owner, BASE + 0x10, ExitKind::Direct));
+    let record = machine.code.blocks.record(owner);
+    assert!(record.linked(0));
+    assert!(!record.chained(0));
+
+    // Subsequent calls (from owner or an alias) see the exit already settled.
+    assert!(!machine.link(owner, BASE + 0x10, ExitKind::Direct));
+    let Ok(Fetched::Block(alias)) = machine.fetch_block(MOVED, false) else {
+        panic!("alias block");
+    };
+    assert!(machine.code.blocks[alias].marks.alias());
+    assert!(!machine.link(alias, MOVED + 0x10, ExitKind::Direct));
+}
