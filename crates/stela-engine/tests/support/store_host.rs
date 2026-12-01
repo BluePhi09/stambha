@@ -276,6 +276,23 @@ impl NativeHost {
             *entry |= 1 << 50;
         }
     }
+
+    /// Make the mapped pages of `[address, address + bytes)` EL1's alone
+    /// (AP[1] clear), which EL1 may execute, before the machine first
+    /// fetches from them.
+    #[allow(dead_code, reason = "not every test that includes this host uses it")]
+    pub fn privileged(&mut self, address: u64, bytes: usize) {
+        for page in (address..address + bytes as u64).step_by(PAGE) {
+            let mut table = self.tables.root;
+            for shift in [39, 30, 21] {
+                table = self.tables.pages[&table].0[((page >> shift) & 511) as usize] & !0xfff;
+            }
+            let entry =
+                &mut self.tables.pages.get_mut(&table).unwrap().0[((page >> 12) & 511) as usize];
+            assert!(*entry & 1 != 0, "privilege a mapped page");
+            *entry &= !(1 << 6);
+        }
+    }
 }
 impl Host for NativeHost {
     fn read_ram(&mut self, address: u64, out: &mut [u8]) -> bool {
