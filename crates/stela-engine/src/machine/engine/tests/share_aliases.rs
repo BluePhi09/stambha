@@ -229,3 +229,31 @@ fn a_fault_in_an_alias_recovers_at_the_aliass_pc() {
     assert_eq!(machine.cpu.read(SystemRegister::ELR_EL1), MOVED);
     assert_eq!(machine.statistics.share_aliases.shared_fetches, 1);
 }
+
+#[test]
+fn alias_table_prune_threshold_grows_geometrically_and_shrinks_after_eviction() {
+    let mut machine = two_mappings(true);
+    let owners = fetch_all(&mut machine, BASE);
+    let live_slot = owners[0] as u32;
+    let dead_slot = u32::MAX - 1;
+    let bound = super::super::share_aliases::TABLE_BOUND;
+
+    let mut table = machine.code.aliases.lock().unwrap();
+    // Seed a live table past TABLE_BOUND: one sweep runs and raises next_prune to 2 * live.
+    table.test_seed(bound + 100, live_slot);
+    assert!(table.prune_if_needed(&machine.code.blocks));
+    let (slots, owners_len, next_prune) = table.test_state();
+    assert!(slots >= bound + 100);
+    assert!(owners_len >= bound + 100);
+    assert_eq!(next_prune, slots * 2);
+    // Subsequent inserts below the doubled threshold do not trigger O(N) sweeps.
+    assert!(!table.prune_if_needed(&machine.code.blocks));
+
+    // When entries become dead and the threshold is reached again, dead slots
+    // are dropped and next_prune returns to TABLE_BOUND.
+    table.test_seed(next_prune, dead_slot);
+    assert!(table.prune_if_needed(&machine.code.blocks));
+    let (after_slots, _, after_next) = table.test_state();
+    assert!(after_slots < bound);
+    assert_eq!(after_next, bound);
+}
