@@ -318,6 +318,35 @@ fn a_phone_that_arrives_after_boot_is_reported_unused() {
     );
 }
 
+/// With the boot line's option off, the phone's tethering interface binds
+/// nothing and is reported unused, saying how to turn it on.
+#[test]
+fn a_phone_binds_only_when_the_boot_asked_for_tethering() {
+    use alloc::rc::Rc;
+    use core::cell::RefCell;
+    let mut dma = TestRegion::new(256 * 1024 * 8);
+    let (mut controller, _hardware) = unconfigured_cancellation_controller_with_configurations(
+        &mut dma,
+        &[attach_configuration()],
+    );
+    controller.set_iphone_tethering(false);
+    let mut dev = model::addressed_device(&controller, vec![attach_configuration()]);
+    dev.descriptor[8..12].copy_from_slice(&[0xac, 0x05, 0x28, 0x12]);
+    model::select(&mut dev).unwrap();
+    let shared = Rc::new(RefCell::new(controller));
+    let mut found = Found::default();
+    bind(&shared, dev, &mut dma, &mut found);
+    assert!(found.failures.is_empty(), "{:?}", found.failures);
+    assert!(found.iphone_links.is_empty());
+    assert_eq!(
+        found.unused,
+        [(
+            "configuration model interface 2 (Apple USB Ethernet)".into(),
+            NO_IPHONE_TETHERING
+        )]
+    );
+}
+
 #[test]
 fn a_stalled_ncm_request_keeps_the_legacy_framing_the_phone_booted_with() {
     use alloc::rc::Rc;

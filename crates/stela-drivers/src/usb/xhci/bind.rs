@@ -27,6 +27,11 @@ pub(crate) const AFTER_BOOT: &str =
 pub(crate) const AFTER_BOOT_IPHONE: &str = "plugged in after macOS started — plug the \
      iPhone in before boot, or restart Stambha to use its internet, au revoir!";
 
+/// Why an iPhone's tethering interface is not started when the boot line
+/// did not ask for it: the driver is new and its option is off by default.
+pub(crate) const NO_IPHONE_TETHERING: &str = "an iPhone's tethering is off for this boot: \
+     add --iphone-tethering to the startup line to use its Personal Hotspot";
+
 /// Why a disk is not started on a controller started without mass storage
 /// ([`Started::without_mass_storage`]): its caller takes no disk from it.
 pub(crate) const NO_MASS_STORAGE: &str =
@@ -74,10 +79,20 @@ pub(crate) fn bind_with_provider(
     let mut selected_settings = Vec::new();
     let after_boot = shared.borrow().after_boot;
     let mass_storage_unused = shared.borrow().mass_storage_unused;
+    let iphone_tethering = shared.borrow().iphone_tethering;
     for interface in all.iter().filter(|i| configuration::primary(i)) {
         let plan =
             configuration::plan_with_controller(&device, interface, &all, Some(&shared.borrow()));
         match plan {
+            // The phone's driver stays off unless the boot line asked for
+            // it, and its interface is reported unused, never configured.
+            Ok(Plan::Iphone(_)) if !iphone_tethering => found.unused.push((
+                format!(
+                    "{} interface {} (Apple USB Ethernet)",
+                    device.location, interface.number
+                ),
+                NO_IPHONE_TETHERING,
+            )),
             // Nothing of a class the running system does not take starts
             // after boot: no configuration, transfer, firmware or wait. A
             // phone's tethering interface says what its owner can do.
@@ -278,6 +293,7 @@ pub(super) async fn bind_after_boot_with(
         }
     }
     let all = interfaces(&device.configuration);
+    let iphone_tethering = a.with(|c| c.iphone_tethering);
     let mut endpoints = Vec::new();
     let mut inputs = Vec::new();
     for interface in all.iter().filter(|i| configuration::primary(i)) {
@@ -289,6 +305,10 @@ pub(super) async fn bind_after_boot_with(
                 endpoints.extend([Some(input), output].into_iter().flatten());
                 inputs.push((interface.clone(), input));
             }
+            Ok(Plan::Iphone(_)) if !iphone_tethering => found.unused.push((
+                format!("{location} (Apple USB Ethernet)"),
+                NO_IPHONE_TETHERING,
+            )),
             Ok(Plan::Iphone(_)) => found.unused.push((
                 format!("{location} (Apple USB Ethernet)"),
                 AFTER_BOOT_IPHONE,

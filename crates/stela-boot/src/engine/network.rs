@@ -1184,8 +1184,10 @@ fn station_address(link: &mut RootLink, who: &str) -> bool {
 impl GuestNetwork {
     /// The first adapter left in `links` with carrier now; else, with a
     /// Wi-Fi network configured or saved, the first Wi-Fi adapter; else the
-    /// first one left (`network_link::usable_guest_adapter`), among those
-    /// with a usable station address ([`station_address`]). The mount's own client, when it
+    /// first attached iPhone (its carrier is down until a transfer has
+    /// completed, so a plugged-in phone counts even before its Hotspot is
+    /// on); else the first one left (`network_link::usable_guest_adapter`),
+    /// among those with a usable station address ([`station_address`]). The mount's own client, when it
     /// runs, has taken its adapter first ([`HostNetwork::open`]), so the
     /// guest never takes the only adapter with a cable from an install.
     /// `ssid` is the configured Wi-Fi network's name, hidden in what a Wi-Fi
@@ -1231,6 +1233,11 @@ impl GuestNetwork {
                 output::millis_since(start)
             ));
         }
+        let iphone: Vec<bool> = links
+            .devices
+            .iter()
+            .map(|device| matches!(device, Adapter::UsbIphone(_)))
+            .collect();
         // A saved network counts as configured too: with no cable, macOS's
         // network goes to the Wi-Fi chip that joins it, where 0.6.1 gave it
         // the first adapter, an Ethernet port with no link.
@@ -1244,9 +1251,15 @@ impl GuestNetwork {
         // address, so an adapter without a usable one is put back and the
         // next is chosen; with none left, macOS starts without a network.
         let mut usable = alloc::vec![true; links.devices.len()];
-        let mut link = loop {
+        let link = loop {
             let Some(index) =
-                network_link::usable_guest_adapter(&carriers, &wireless, &usable, wifi_configured)
+                network_link::usable_guest_adapter(
+                    &carriers,
+                    &wireless,
+                    &iphone,
+                    &usable,
+                    wifi_configured,
+                )
             else {
                 return Err(refuse!(
                     "the guest network needs a host network adapter with a station address; \
@@ -1269,15 +1282,6 @@ impl GuestNetwork {
             super::ident::Kind::Network,
             format_args!("{}", link.device.location()),
         );
-        // The adapter's own state line, where its driver keeps one: the USB
-        // tethering link says which receive framing it negotiated and whether
-        // the phone has opened the data path yet.
-        if let Some(state) = link.diagnostic() {
-            output::arguments(format_args!(
-                "GUEST NETWORK adapter {} state: {state}\n",
-                link.device.location()
-            ));
-        }
         let guest_mac = link.mac();
         let mut spares = Vec::new();
         let mut at = 0;

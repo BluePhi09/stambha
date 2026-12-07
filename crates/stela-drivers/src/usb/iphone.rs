@@ -632,7 +632,7 @@ impl Link for UsbIphone {
             Framing::Ncm => "NCM",
         };
         let mut line = format!(
-            "usb iphone {framing}, carrier {}, {}, {} frames waiting, {} dropped",
+            "{framing}, carrier {}, {}, {} frames waiting, {} dropped",
             if self.up { "up" } else { "down" },
             if self.confirmed {
                 "phone opened the link"

@@ -2066,7 +2066,10 @@ pub unsafe fn probe_with_provider(
             dma,
             firmware,
             services,
-            wifi,
+            NetworkOptions {
+                wifi,
+                iphone_tethering: false,
+            },
             &mut Unobserved,
         )
     }
@@ -2140,7 +2143,20 @@ fn network_handoff(handoff: &Handoff) -> Handoff {
     }
 }
 
+/// The boot's network choices for probing: the Wi-Fi network a radio
+/// joins, and whether a trusted iPhone's tethering interface may bind.
+#[derive(Clone, Copy, Default)]
+pub struct NetworkOptions<'a> {
+    /// The network a Wi-Fi adapter joins; `None` leaves Wi-Fi down.
+    pub wifi: Option<&'a Network>,
+    /// Bind a trusted iPhone's tethering interface (`--iphone-tethering`).
+    /// Off unless the boot line asked for it.
+    pub iphone_tethering: bool,
+}
+
 /// [`probe_with_provider`], with `observer` told of each start.
+/// `network` names the Wi-Fi network to join and whether a trusted iPhone's
+/// tethering interface may bind (`--iphone-tethering`).
 ///
 /// # Safety
 /// As for [`probe_with_provider`]; `observer` drives no device the probe
@@ -2152,17 +2168,19 @@ pub unsafe fn probe_observed(
     dma: &mut dyn DmaAllocator,
     firmware: &'static dyn crate::firmware::Provider,
     services: Option<&dyn NativeServices>,
-    wifi: Option<&Network>,
+    network: NetworkOptions<'_>,
     observer: &mut dyn Observer,
 ) -> Devices {
     let network_handoff = network_handoff(handoff);
     let host_audio = observer.host_audio();
+    let wifi = network.wifi;
+    let iphone_tethering = network.iphone_tethering;
     let mut devices = Devices {
         bluetooth_platform: captures.bluetooth,
         native_services: services.is_some(),
         ..Devices::default()
     };
-    let wifi_inputs = wifi.map(|network| WifiInputs {
+    let wifi_inputs = network.wifi.map(|network| WifiInputs {
         clock: handoff.clock,
         observations: captures.wifi,
         firmware,
@@ -2489,6 +2507,11 @@ pub unsafe fn probe_observed(
                         Ok(started) => {
                             claimed.started();
                             drop(start);
+                            let started = if iphone_tethering {
+                                started.with_iphone_tethering()
+                            } else {
+                                started
+                            };
                             xhci_started.push((function, minimum, started));
                         }
                         Err(error) => {
@@ -2498,21 +2521,17 @@ pub unsafe fn probe_observed(
                     }
                     continue;
                 }
-                let attached = xhci::attach_with_provider(
-                    &mut function,
+                let inputs = XhciInputs {
                     handoff,
-                    dma,
                     firmware,
-                    minimum.clone(),
-                );
+                    minimum: &minimum,
+                    iphone_tethering,
+                };
+                let attached = attach_xhci(&mut function, &inputs, dma);
                 absorb_xhci(
                     attached,
                     &mut function,
-                    &XhciInputs {
-                        handoff,
-                        firmware,
-                        minimum: &minimum,
-                    },
+                    &inputs,
                     dma,
                     &mut start,
                     &mut devices,
@@ -2788,6 +2807,7 @@ pub unsafe fn probe_observed(
                 handoff,
                 firmware,
                 minimum: &minimum,
+                iphone_tethering,
             },
             dma,
             &mut start,
@@ -2882,6 +2902,30 @@ struct XhciInputs<'a> {
     handoff: &'a Handoff,
     firmware: &'static dyn crate::firmware::Provider,
     minimum: &'a Rc<dyn crate::bus::pci::power::Timer>,
+    iphone_tethering: bool,
+}
+
+/// Attach an xHCI controller with the boot's iPhone tethering policy: the
+/// phone's tethering interface binds only when the boot line asked for it
+/// (`--iphone-tethering`).
+fn attach_xhci(
+    function: &mut Function,
+    inputs: &XhciInputs<'_>,
+    dma: &mut dyn DmaAllocator,
+) -> Result<xhci::Found, BlockError> {
+    let started = xhci::begin_with_provider(
+        function,
+        inputs.handoff,
+        dma,
+        inputs.firmware,
+        inputs.minimum.clone(),
+    )?;
+    let started = if inputs.iphone_tethering {
+        started.with_iphone_tethering()
+    } else {
+        started
+    };
+    Ok(started.finish(dma, inputs.firmware))
 }
 
 /// Record an xHCI controller's attachment. A controller that stopped
@@ -2911,13 +2955,7 @@ fn absorb_xhci(
             core::mem::forget(found);
         }
         start.renew(inputs.handoff.clock);
-        attached = xhci::attach_with_provider(
-            function,
-            inputs.handoff,
-            dma,
-            inputs.firmware,
-            inputs.minimum.clone(),
-        );
+        attached = attach_xhci(function, inputs, dma);
         if let Ok(found) = &attached
             && found.controller_died()
         {
@@ -4185,7 +4223,7 @@ mod tests {
                     &mut dma,
                     handoff_provider(&handoff),
                     Some(&services),
-                    None,
+                    NetworkOptions::default(),
                     &mut told,
                 )
             };
@@ -4285,7 +4323,7 @@ mod tests {
                 &mut dma,
                 handoff_provider(&handoff),
                 Some(&services),
-                None,
+                NetworkOptions::default(),
                 &mut observer,
             )
         };
