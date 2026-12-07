@@ -401,6 +401,56 @@ fn awaiting(
     (driver, model)
 }
 #[test]
+fn a_probe_response_keeps_the_beacon_and_alone_is_no_join() {
+    if crate::test_process::isolate_model() {
+        return;
+    }
+    let (client, model) = setup_modern();
+    let (join, bss) = modern_inputs(&client);
+    let mut driver = ManagedClient::new(client, country(), Environment::Indoor).unwrap();
+    driver
+        .begin_scan(
+            scan::Request::new(vec![CHANNEL], vec![], vec![]).unwrap(),
+            0,
+            1000,
+        )
+        .unwrap();
+    let mut body = vec![0; 8];
+    body.extend_from_slice(&100u16.to_le_bytes());
+    body.extend_from_slice(&0x11u16.to_le_bytes());
+    body.extend_from_slice(&bss.elements);
+    let probe = response(0x50, &body);
+    let mut beacon = response(0x80, &body);
+    beacon[4..10].copy_from_slice(&crate::Mac::BROADCAST.0);
+    let kinds = |driver: &ManagedClient<Bar, Q, NativeGuard>| {
+        driver
+            .bss()
+            .map(|(handle, b)| (handle, b.kind))
+            .collect::<Vec<_>>()
+    };
+    incoming(&model, &probe, None, false);
+    driver.poll(1, &Source).unwrap();
+    let [(only, scan::result::Kind::ProbeResponse)] = kinds(&driver)[..] else {
+        panic!("{:?}", kinds(&driver));
+    };
+    assert!(matches!(
+        driver.join_modern(only, join.clone(), profile(), 2, &Source),
+        Err(PolicyError::Client(Error::Station(
+            station::Error::Unsupported("no beacon heard yet, only a probe response")
+        )))
+    ));
+    incoming(&model, &beacon, None, false);
+    driver.poll(3, &Source).unwrap();
+    let [(heard, scan::result::Kind::Beacon)] = kinds(&driver)[..] else {
+        panic!("{:?}", kinds(&driver));
+    };
+    incoming(&model, &probe, None, false);
+    driver.poll(4, &Source).unwrap();
+    assert_eq!(kinds(&driver), [(heard, scan::result::Kind::Beacon)]);
+    done(&model);
+    driver.poll(5, &Source).unwrap();
+}
+#[test]
 fn managed_modern_ap_observation_configures_eht_keys_qos_and_revocation() {
     if crate::test_process::isolate_model() {
         return;

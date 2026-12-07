@@ -869,6 +869,23 @@ impl<I: BarIo, Q: QueueIo, C: 'static> ManagedClient<I, Q, C> {
         if !self.revoked {
             for event in &events {
                 if let Event::Bss(bss) = event {
+                    // The association context needs the beacon (its TIM, its
+                    // kind); an active scan's probe response arriving after it
+                    // only names a hidden beacon and keeps it current.
+                    if bss.kind == scan::result::Kind::ProbeResponse
+                        && let Some(beacon) = self.observed.iter_mut().find(|b| {
+                            b.bss.bssid == bss.bssid
+                                && b.bss.channel == bss.channel
+                                && b.bss.kind == scan::result::Kind::Beacon
+                                && now
+                                    .checked_sub(b.seen)
+                                    .is_some_and(|age| age <= BSS_EXPIRE_US)
+                        })
+                    {
+                        beacon.bss.keep_name_of(bss);
+                        beacon.seen = now;
+                        continue;
+                    }
                     let name = self
                         .observed
                         .iter()
@@ -923,6 +940,13 @@ impl<I: BarIo, Q: QueueIo, C: 'static> ManagedClient<I, Q, C> {
             || observed.bss.bssid != join.bssid
         {
             return Err(PolicyError::Bss);
+        }
+        // AssociationContext refuses the AP's answer without a beacon; scan
+        // again for one rather than associate in vain.
+        if observed.bss.kind != scan::result::Kind::Beacon {
+            return Err(PolicyError::Client(Error::Station(
+                station::Error::Unsupported("no beacon heard yet, only a probe response"),
+            )));
         }
         let mut check = Check {
             snapshot: &self.snapshot,
