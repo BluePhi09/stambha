@@ -1154,6 +1154,48 @@ fn a_leaving_station_tells_its_ap_before_its_station_goes() {
 }
 
 #[test]
+fn a_leaving_station_is_disassociated_in_firmware_before_its_ap_goes() {
+    if crate::test_process::isolate_model() {
+        return;
+    }
+    let native = Native::default();
+    let (mut wifi, mut device) = connect(&native, false);
+    assert_eq!(word(device.macs.last().unwrap(), 36), 1);
+    let commands = device.commands.len();
+    wifi.radio_mut().deauthenticate(3).unwrap();
+    let left = run(&mut wifi, &mut device, |wifi, _, _| {
+        wifi.radio().stage() == Standing::Idle
+    });
+    assert!(left, "{:?}", wifi.radio().error());
+    // Linux's order: the queues, the MAC and its smart FIFO, the station, then
+    // the link and the power update, which firmware 77 checks the station of.
+    let order: Vec<_> = device.commands[commands..]
+        .iter()
+        .copied()
+        .filter(|command| {
+            [(5, 0x17), (3, 8), (1, 0xd1), (3, 0x0c), (3, 9), (1, 0xa9)].contains(command)
+        })
+        .collect();
+    assert_eq!(
+        order,
+        [
+            (5, 0x17),
+            (3, 8),
+            (1, 0xd1),
+            (3, 0x0c),
+            (3, 9),
+            (1, 0xa9),
+            (3, 9),
+            (3, 9)
+        ]
+    );
+    let mac = device.macs.last().unwrap();
+    assert_eq!(word(mac, 4), 2, "modified");
+    assert_eq!(word(mac, 36), 0, "not associated");
+    assert_eq!(word(mac, 40), 0, "no association ID");
+}
+
+#[test]
 fn a_country_the_air_tells_an_associated_station_changes_nothing() {
     if crate::test_process::isolate_model() {
         return;
