@@ -366,8 +366,8 @@ impl Device<'_> {
                 }
                 // The command header, then the 20-byte body's rest.
                 let mut frame = bytes[24..].to_vec();
-                if frame[0] & 0x88 == 0x88 {
-                    // The dword pad after the QoS header.
+                if bytes[7] & 0x20 != 0 {
+                    // `TX_CMD_OFFLD_PAD`: the dword pad after the QoS header.
                     frame.drain(26..28);
                 }
                 match u16::from_le_bytes([frame[0], frame[1]]) & 0xfc {
