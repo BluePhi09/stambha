@@ -326,6 +326,9 @@ const PMKSA_ENTRIES: usize = 32;
 /// loses the radio through `Stage::Lost`. Boot-time attach keeps its own
 /// longer waits.
 pub const RUNTIME_COMMAND_TIMEOUT_US: u64 = 200_000;
+/// How many times a scan's chosen BSS, known by its probe response alone, is
+/// listened for on its channel before the join goes ahead without its beacon.
+const BEACON_LISTENS: u8 = 4;
 /// wpa_supplicant's default `scan_interval` after a scan finds nothing.
 const SCAN_INTERVAL_US: u64 = 5_000_000;
 /// The delay before reconnecting once the AP drops the association.
@@ -693,9 +696,9 @@ pub struct Keeper<R: Radio> {
     /// A network a guest asked to join ([`Link::join_network`]) until its
     /// first outcome: one that fails gives the preferred place back.
     trial: Option<Trial>,
-    /// The running scan listens for the chosen BSS's beacon
+    /// How many listens for the chosen BSS's beacon followed the last scan
     /// ([`Keeper::choose`]).
-    confirming: bool,
+    listens: u8,
 }
 
 /// A network the keeper may join and its PMK.
@@ -804,7 +807,7 @@ impl<R: Radio> Keeper<R> {
             hold_until: None,
             chosen: None,
             trial: None,
-            confirming: false,
+            listens: 0,
         }
     }
 
@@ -913,8 +916,10 @@ impl<R: Radio> Keeper<R> {
             alternates: Vec::new(),
         };
         self.candidates.insert(0, (network, pmk));
-        // The outcome is given even when it repeats the last one.
+        // The outcome is given even when it repeats the last one, and so are
+        // the notices: a refused join says why each time.
         self.joined = None;
+        self.noticed.clear();
         if same_key {
             self.note_join(crate::Join::Joined {
                 ssid: ssid.to_vec(),
@@ -1397,7 +1402,7 @@ impl<R: Radio> Keeper<R> {
     /// network once the last one missed it, so that a visible network's name
     /// stays off the air.
     fn scan(&mut self, now: u64) {
-        self.confirming = false;
+        self.listens = 0;
         let mut ssids = vec![Vec::new()];
         if self.directed {
             // The wildcard and as many saved names as a scan carries,
@@ -1489,7 +1494,9 @@ impl<R: Radio> Keeper<R> {
     ///
     /// The association takes its BSS's beacon (`AssociationContext`), which
     /// an active scan's 10 to 30 ms on a channel seldom hears: a BSS known by
-    /// its probe response alone is listened for on its channel first.
+    /// its probe response alone is listened for on its channel first, up to
+    /// [`BEACON_LISTENS`] times: a listen can miss the beacon, and the BSS
+    /// that ranks first after it can be another one.
     fn choose(&mut self, now: u64) {
         self.snapshot();
         // A guest's scan that cut a failure's wait short joins nothing.
@@ -1594,10 +1601,10 @@ impl<R: Radio> Keeper<R> {
         if let Some((_, _, bss, _)) = &best
             && bss.kind == scan::result::Kind::ProbeResponse
             && bss.channel.band != Band::Ghz6
-            && !self.confirming
+            && self.listens < BEACON_LISTENS
             && let Ok(listen) = scan::Request::new(vec![bss.channel], Vec::new(), Vec::new())
         {
-            self.confirming = true;
+            self.listens += 1;
             return self.next_scan(now, vec![listen]);
         }
         let Some((index, handle, bss, security)) = best else {

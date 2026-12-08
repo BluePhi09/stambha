@@ -399,24 +399,37 @@ fn a_guest_join_that_fails_in_association_is_reported_failed() {
 }
 
 /// A BSS an active scan knows by its probe response alone is listened for
-/// on its channel before the join, once; a beacon is joined at once.
+/// on its channel before the join, up to four times; a beacon is joined at once.
 #[test]
 fn a_probe_response_is_followed_by_a_listen_for_the_beacon() {
     use crate::wifi::scan::result::Kind;
     let mut response = heard(1, b"cafe", -50, false);
     response.kind = Kind::ProbeResponse;
     let mut keeper = listed(saved(b"cafe", Secret::Open), vec![response.clone()]);
+    for listen in 1..=4 {
+        keeper.choose(0);
+        assert_eq!(keeper.listens, listen, "the listen was asked for");
+        assert!(keeper.chosen.is_none());
+    }
     keeper.choose(0);
-    assert!(keeper.confirming, "the listen was asked for");
-    assert!(keeper.chosen.is_none());
+    assert!(keeper.chosen.is_some(), "no fifth listen");
+    // The first listen heard its BSS's beacon, weaker than another BSS known
+    // by its probe response: that one is listened for too.
+    let mut other = heard(2, b"cafe", -55, false);
+    other.kind = Kind::ProbeResponse;
+    let mut keeper = listed(
+        saved(b"cafe", Secret::Open),
+        vec![heard(1, b"cafe", -60, false), other],
+    );
+    keeper.listens = 1;
     keeper.choose(0);
-    assert!(keeper.chosen.is_some(), "no second listen");
+    assert!(keeper.listens == 2 && keeper.chosen.is_none());
     let mut keeper = listed(
         saved(b"cafe", Secret::Open),
         vec![heard(1, b"cafe", -50, false)],
     );
     keeper.choose(0);
-    assert!(!keeper.confirming && keeper.chosen.is_some());
+    assert!(keeper.listens == 0 && keeper.chosen.is_some());
 
     // The beacon stands through a later probe response; a beacon replaces
     // either.
