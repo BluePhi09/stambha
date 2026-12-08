@@ -35,8 +35,9 @@ pub struct Kernel {
     /// the claim's reset (nouveau's GPUs, Intel's discrete GPUs), the
     /// driver's probe where the function has no function-local reset
     /// (amdgpu, `amdgpu_device_need_reset_on_init`), or the driver's probe
-    /// alone, whatever reset the function offers (Intel's integrated GPU,
-    /// which i915 and xe take as firmware left it, as on Linux).
+    /// alone, whatever reset the function offers (Intel's integrated GPU and
+    /// AMD's Picasso, which their drivers take as firmware left them, as on
+    /// Linux).
     pub takeover: fn(&Adapter) -> crate::cold::Takeover,
     /// The address bits of the DMA mask the driver sets on this device; a
     /// mapping past it is refused, not truncated.
@@ -304,7 +305,7 @@ pub static AMD: GpuStack = GpuStack {
         registers: crate::amdgpu::registers,
         // `amdgpu_ttm_init`: `ioremap_wc(aper_base, visible_vram_size)`, BAR 0.
         aperture: Some(0),
-        takeover: |_| crate::cold::Takeover::DriverWithoutFunctionReset,
+        takeover: crate::amdgpu::takeover,
         // The mask the device's memory controller block sets
         // (`gmc_v*_0.c`), or the narrowest of those IP discovery chooses.
         dma_bits: crate::amdgpu::dma_bits,
@@ -1062,7 +1063,7 @@ mod tests {
         // GPUs are reset by the claim.
         use crate::cold::{Reset, Takeover, plan};
         let flr = Some(crate::bus::pci::ResetMethod::FunctionLevel);
-        for device in [0x13c0, 0x1636, 0x744c] {
+        for device in [0x13c0, 0x15dd, 0x1636, 0x744c] {
             let gpu = Adapter {
                 device,
                 ..adapter(0x1002)
@@ -1078,6 +1079,20 @@ mod tests {
             );
         }
         assert_eq!((NVIDIA.kernel.takeover)(&adapter(0x10de)), Takeover::Claim);
+        // Picasso (Ryzen 5 3400G, Ryzen 7 3750H) offers FLR, and its PSP
+        // loads no firmware after one: the claim gives it none.
+        let picasso = Adapter {
+            device: 0x15d8,
+            ..adapter(0x1002)
+        };
+        let takeover = (AMD.kernel.takeover)(&picasso);
+        assert_eq!(takeover, Takeover::Driver);
+        for (bus, translated) in [(false, false), (true, true)] {
+            assert_eq!(
+                plan(flr, takeover, bus, translated),
+                Ok(Some(Reset::Driver))
+            );
+        }
     }
 
     /// Intel's integrated GPU, at 00:02.0, is never reset by the claim,
