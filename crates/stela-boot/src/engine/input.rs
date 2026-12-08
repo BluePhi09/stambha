@@ -74,7 +74,9 @@ const _: () = assert!(
 struct Reported {
     /// The device's identity while it is read ([`HeldInputs`]).
     id: u64,
-    failed: bool,
+    /// The polling failures logged, each once, [`NAMED_FAILURES`] at most:
+    /// an i8042 key no usage stands for fails with its scan code.
+    failures: Vec<alloc::string::String>,
     leds: bool,
     /// The device's last polling failure, for the line that says why it
     /// stopped when the device holds no cause of its own.
@@ -117,6 +119,8 @@ struct Times {
     gap: Spread,
 }
 
+/// The different polling failures of one device the log names.
+const NAMED_FAILURES: usize = 8;
 /// How often the input devices' poll times are reported.
 const TIMES_SECONDS: u64 = 10;
 
@@ -465,8 +469,9 @@ impl HostInput {
             }
             if let Err(error) = polled {
                 let error = alloc::format!("{error}");
-                if !core::mem::replace(&mut reported.failed, true) {
+                if reported.failures.len() < NAMED_FAILURES && !reported.failures.contains(&error) {
                     output::arguments(format_args!("INPUT {}: {error}\n", device.name()));
+                    reported.failures.push(error.clone());
                 }
                 reported.last_failure = Some(error);
             }

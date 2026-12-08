@@ -34,6 +34,7 @@ pub mod client_fault;
 pub mod console_lines;
 #[cfg(feature = "native-acpi")]
 pub mod crs;
+pub mod dell;
 pub mod device_memory;
 pub mod disk_speed;
 pub mod dmar;
