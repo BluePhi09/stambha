@@ -7,7 +7,8 @@
 //! and still by libinput's measures ([`TAP_US`], [`SLOP_UM`]), is given to
 //! the guest as it lifts, with the pad's own times, so macOS's Tap to click
 //! setting decides what it does; the pointer goes back to where the finger
-//! landed. A press under one finger is the tablet's alone.
+//! landed. A press under one finger is the tablet's alone. With macOS's
+//! corner click on, a press there is the secondary button's.
 //!
 //! Two or more fingers are a gesture, the guest's, each shown where it is.
 //! A finger that joins one that already pointed, or lay still for
@@ -20,9 +21,9 @@
 //! finger is shown, still. Should it be no tap, it stays shown for
 //! [`NO_TAP_US`] even when it lifts sooner, which no guest takes for a tap;
 //! the same holds for a shown finger whose press went with the tablet.
-use super::{TOUCH_UM_PER_COUNT, curve};
+use super::{Corner, TOUCH_UM_PER_COUNT, curve};
 use alloc::vec::Vec;
-use stela_drivers::input::multitouch::{Finger, Frame};
+use stela_drivers::input::multitouch::{Finger, Frame, Surface};
 
 /// libinput's tap timeout and tap motion threshold (evdev-mt-touchpad-tap.c
 /// `DEFAULT_TAP_TIMEOUT_PERIOD` and `DEFAULT_TAP_MOVE_THRESHOLD`).
@@ -146,8 +147,9 @@ pub(super) struct Taken {
     /// [`Self::home`] puts it back.
     pub landed: bool,
     pub home: bool,
-    /// The frame's press goes with the tablet.
+    /// The frame's press goes with the tablet, and as its secondary button.
     pub tablet: bool,
+    pub secondary: bool,
     /// What the guest's trackpad is given.
     pub frames: Vec<Frame>,
 }
@@ -159,6 +161,11 @@ pub(super) struct Touch {
     /// The gesture moved.
     scrolled: bool,
     press: Option<Press>,
+    /// The press is a corner's.
+    secondary: bool,
+    /// The corner whose press is a secondary click, and the pad's surface.
+    pub corner: Option<Corner>,
+    pub surface: Option<Surface>,
     tap: Option<Tap>,
     /// When the pad last scanned a frame, when the fingers down last
     /// changed, until when a gesture's last finger moves no pointer, and
@@ -367,6 +374,7 @@ impl Touch {
             taken.travel = Some((scale(dx), scale(dy)));
         }
         taken.tablet = self.press == Some(Press::Tablet);
+        taken.secondary = self.secondary;
         let buttons = if taken.tablet { 0 } else { frame.buttons };
         let seen = self.seen();
         if self.holding || buttons != 0 || !seen.is_empty() {
@@ -486,6 +494,7 @@ impl Touch {
     fn press(&mut self, buttons: u8, taken: &mut Taken) {
         if buttons == 0 {
             self.press = None;
+            self.secondary = false;
             return;
         }
         if self.press.is_some() {
@@ -519,12 +528,34 @@ impl Touch {
             self.gesture = false;
             self.rebase();
         }
+        self.secondary = self.in_corner();
         self.tap = None;
         for shown in self.contacts.iter_mut().filter_map(|c| c.shown.as_mut()) {
             shown.no_tap = true;
         }
         self.counts.clicks += 1;
         self.press = Some(Press::Tablet);
+    }
+
+    /// Whether the pressing finger, the lowest, is in the corner whose press
+    /// is a secondary click: the outer third of the pad's bottom quarter.
+    fn in_corner(&self) -> bool {
+        let (Some(corner), Some(surface)) = (self.corner, self.surface) else {
+            return false;
+        };
+        let (width, height) = (i64::from(surface.width_um), i64::from(surface.height_um));
+        self.contacts
+            .iter()
+            .filter(|contact| !contact.palm)
+            .map(|contact| contact.at)
+            .max_by_key(|at| at.1)
+            .is_some_and(|(x, y)| {
+                y * 4 >= height * 3
+                    && match corner {
+                        Corner::Left => x * 3 <= width,
+                        Corner::Right => x * 3 >= width * 2,
+                    }
+            })
     }
 
     /// The travel that moves the host's pointer, in micrometres.
