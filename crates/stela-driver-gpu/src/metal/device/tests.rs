@@ -1491,6 +1491,26 @@ fn a_pipeline_required_of_its_archives_never_goes_on_in_the_background() {
     assert!(device.take_background_jobs().is_empty());
 }
 
+/// Only a vertex pipeline's compile may wait behind two long ones: an
+/// archive's lookup and a pipeline GPU-resident commands bind are waited
+/// for to their end.
+#[test]
+fn only_a_vertex_pipelines_compile_is_passable() {
+    let mut device = device();
+    let vertex = device.new_function(LIBRARY, "vertex", Some(&[])).unwrap();
+    let fragment = device.new_function(LIBRARY, "fragment", Some(&[])).unwrap();
+    device
+        .new_render_pipeline(&bicubic_request(vertex, fragment))
+        .unwrap();
+    let mut info = device.backend.graphics.last().unwrap().clone();
+    assert!(info.passable());
+    info.indirect_bindable = true;
+    assert!(!info.passable());
+    info.indirect_bindable = false;
+    info.source = PipelineSource::Archived(crate::metal::vulkan::object::PipelineCache(1));
+    assert!(!info.passable());
+}
+
 #[test]
 fn bicubic_render_variants_compile_once_per_sampler_mask() {
     let mut device = device();
