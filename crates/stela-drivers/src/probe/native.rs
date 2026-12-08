@@ -102,6 +102,9 @@ impl<L: Link> Link for Located<L> {
     fn request_scan(&mut self) -> bool {
         self.link.request_scan()
     }
+    fn hold_joins(&mut self, hold: bool) {
+        self.link.hold_joins(hold);
+    }
     fn join_network(&mut self, ssid: &[u8], secret: crate::net::wifi::network::Secret) -> bool {
         self.link.join_network(ssid, secret)
     }

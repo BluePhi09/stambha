@@ -677,6 +677,16 @@ impl Link for Adapter {
             _ => false,
         }
     }
+    fn hold_joins(&mut self, hold: bool) {
+        match self {
+            #[cfg(feature = "native-acpi")]
+            Self::IntelWifi(device) => device.hold_joins(hold),
+            Self::MediatekWifi(device) => device.hold_joins(hold),
+            Self::RealtekWifi(device) => device.hold_joins(hold),
+            Self::Rtw89Wifi(device) => device.hold_joins(hold),
+            _ => {}
+        }
+    }
     fn join_network(&mut self, ssid: &[u8], secret: crate::net::wifi::network::Secret) -> bool {
         match self {
             #[cfg(feature = "native-acpi")]

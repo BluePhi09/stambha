@@ -429,3 +429,28 @@ fn a_probe_response_is_followed_by_a_listen_for_the_beacon() {
     assert_eq!((beacon.kind, beacon.signal_dbm), (Kind::Beacon, Some(-70)));
     assert_eq!(beacon.ssid.as_deref(), Some(&b"cafe"[..]));
 }
+
+/// A held station leaves its network and scans, for the guest's list, but
+/// joins nothing until it is let go.
+#[test]
+fn a_held_station_only_scans() {
+    let mut keeper = listed(
+        saved(b"cafe", Secret::Open),
+        vec![heard(1, b"cafe", -50, false)],
+    );
+    keeper.state = State::Open;
+    keeper.link.stage = Stage::Busy;
+    keeper.hold_joins(true);
+    assert_eq!(keeper.link.deauthenticated, 1, "it left");
+    keeper.link.stage = Stage::Idle;
+    for _ in 0..3 {
+        keeper.poll();
+        crate::test_clock::advance(MODEL, IDLE_SCAN_US);
+    }
+    assert!(keeper.scan_generation() >= 2);
+    assert_eq!(keeper.scan_results().len(), 1);
+    assert!(keeper.chosen.is_none(), "nothing joined");
+    keeper.hold_joins(false);
+    keeper.poll();
+    assert!(keeper.chosen.is_some());
+}

@@ -696,6 +696,8 @@ pub struct Keeper<R: Radio> {
     /// The running scan listens for the chosen BSS's beacon
     /// ([`Keeper::choose`]).
     confirming: bool,
+    /// Nothing is joined for now ([`Link::hold_joins`]).
+    held: bool,
 }
 
 /// A network the keeper may join and its PMK.
@@ -805,6 +807,7 @@ impl<R: Radio> Keeper<R> {
             chosen: None,
             trial: None,
             confirming: false,
+            held: false,
         }
     }
 
@@ -942,6 +945,27 @@ impl<R: Radio> Keeper<R> {
             }
         }
         true
+    }
+
+    /// Join nothing while `hold` ([`Link::hold_joins`]); once let go, the
+    /// next scan, at once, joins again.
+    pub fn hold_joins(&mut self, hold: bool) {
+        if core::mem::replace(&mut self.held, hold) == hold {
+            return;
+        }
+        let now = self.clock.now_us();
+        match self.state {
+            State::Scanning(_) => {}
+            State::Waiting { .. } => self.state = State::Waiting { at: now },
+            State::Leaving { .. } => {}
+            _ if hold => {
+                if self.link.stage() != Stage::Idle {
+                    let _ = self.link.deauthenticate(LEAVING);
+                }
+                self.state = State::Leaving { at: now };
+            }
+            _ => {}
+        }
     }
 
     /// A scan for a guest ([`Link::request_scan`]): one running, or a wait
@@ -1499,7 +1523,7 @@ impl<R: Radio> Keeper<R> {
             self.state = State::Waiting { at };
             return;
         }
-        if self.candidates.is_empty() {
+        if self.candidates.is_empty() || self.held {
             self.state = State::Waiting {
                 at: now + IDLE_SCAN_US,
             };
@@ -2558,6 +2582,9 @@ impl<R: Radio> Link for Keeper<R> {
     }
     fn request_scan(&mut self) -> bool {
         Keeper::request_scan(self)
+    }
+    fn hold_joins(&mut self, hold: bool) {
+        Keeper::hold_joins(self, hold);
     }
     fn join_network(&mut self, ssid: &[u8], secret: Secret) -> bool {
         Keeper::join_network(self, ssid, secret)
