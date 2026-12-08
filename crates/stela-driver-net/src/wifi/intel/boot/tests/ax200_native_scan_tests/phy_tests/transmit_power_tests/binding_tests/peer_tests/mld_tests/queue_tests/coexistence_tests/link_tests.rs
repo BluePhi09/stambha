@@ -1807,6 +1807,32 @@ fn frames_that_wait_together_leave_as_an_amsdu_the_firmware_allows() {
 }
 
 #[test]
+fn a_burst_past_what_a_tid_holds_waits_instead_of_losing_its_oldest() {
+    if crate::test_process::isolate_model() {
+        return;
+    }
+    let native = Native::default();
+    let (mut wifi, mut device) = connect(&native, true);
+    let frame = |n: u8| [&[9; 6][..], &LOCAL, &[8, 0], &[0x45], &[0; 50], &[n]].concat();
+    // The first frame adds TID 0's queue.
+    wifi.transmit(&frame(255)).unwrap();
+    settle(&mut wifi, &mut device);
+    let sent = device.air.len();
+    for n in 0..64 {
+        wifi.transmit(&frame(n)).unwrap();
+    }
+    assert_eq!(wifi.transmit(&frame(64)), Err(crate::LinkError::Busy));
+    settle(&mut wifi, &mut device);
+    wifi.transmit(&frame(64)).unwrap();
+    settle(&mut wifi, &mut device);
+    let last: Vec<u8> = device.air[sent..]
+        .iter()
+        .map(|frame| *frame.last().unwrap())
+        .collect();
+    assert_eq!(last, (0..=64).collect::<Vec<u8>>());
+}
+
+#[test]
 fn an_amsdu_stops_short_of_firmwares_fifo() {
     if crate::test_process::isolate_model() {
         return;
