@@ -10,6 +10,11 @@
 //! landed. A press under one finger is the tablet's alone. With macOS's
 //! corner click on, a press there is the secondary button's.
 //!
+//! A finger rolls as it presses, so a press as quick and still as a tap goes
+//! back to where it landed too, and one made at rest moves the pointer only
+//! past [`SLOP_UM`], as libinput pins a pressing finger (`tp_pin_fingers`):
+//! without that a click was a short drag, released beside what it pressed.
+//!
 //! Two or more fingers are a gesture, the guest's, each shown where it is.
 //! A finger that joins one that already pointed, or lay still for
 //! [`SETTLED_US`], decides by how the two move: both, a gesture; one, that
@@ -45,6 +50,8 @@ const LOST_US: u64 = 100_000;
 /// Two fingers pressing together are at most this far apart, across and
 /// down; further, the lower one is a thumb.
 const TOGETHER_UM: (i64, i64) = (40_000, 20_000);
+/// A finger that went this far in one frame was moving as it pressed.
+const MOVING_UM: i64 = 300;
 /// The frames of a tap given the guest, its lift aside.
 const TAP_FRAMES: usize = 5;
 
@@ -161,8 +168,9 @@ pub(super) struct Touch {
     /// The gesture moved.
     scrolled: bool,
     press: Option<Press>,
-    /// The press is a corner's.
+    /// The press is a corner's; its fingers have not moved off yet.
     secondary: bool,
+    pinned: bool,
     /// The corner whose press is a secondary click, and the pad's surface.
     pub corner: Option<Corner>,
     pub surface: Option<Surface>,
@@ -529,7 +537,18 @@ impl Touch {
             self.rebase();
         }
         self.secondary = self.in_corner();
-        self.tap = None;
+        self.pinned = self
+            .contacts
+            .iter()
+            .all(|c| c.palm || distance(c.by, (0, 0)) < MOVING_UM);
+        if let Some(tap) = self.tap.take() {
+            taken.home |= self.last.saturating_sub(tap.began) <= TAP_US
+                && self
+                    .contacts
+                    .iter()
+                    .any(|c| c.id == tap.id && !c.palm && distance(c.at, c.landed) < SLOP_UM);
+        }
+        self.rebase();
         for shown in self.contacts.iter_mut().filter_map(|c| c.shown.as_mut()) {
             shown.no_tap = true;
         }
@@ -566,6 +585,21 @@ impl Touch {
         }
         let moved = |c: &Contact| distance(c.at, c.from);
         if self.press == Some(Press::Tablet) {
+            if self.pinned {
+                let (far, by) = self
+                    .contacts
+                    .iter()
+                    .filter(|contact| !contact.palm)
+                    .map(|c| (moved(c), (c.at.0 - c.from.0, c.at.1 - c.from.1)))
+                    .max_by_key(|&(far, _)| far)?;
+                if far < SLOP_UM {
+                    return None;
+                }
+                // What is past the threshold, so the drag starts smoothly.
+                self.pinned = false;
+                let past = |by: i64| by * (far - SLOP_UM) / far;
+                return Some((past(by.0), past(by.1)));
+            }
             // One finger may hold the press and another drag.
             return self
                 .contacts

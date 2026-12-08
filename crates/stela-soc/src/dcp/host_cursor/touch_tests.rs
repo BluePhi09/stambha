@@ -693,6 +693,52 @@ fn a_press_in_macos_corner_is_a_secondary_click() {
     }
 }
 
+/// A finger that rolls under a millimetre as it presses clicks where it
+/// was: the release is not beside the press.
+#[test]
+fn a_finger_rolling_in_a_press_does_not_drag() {
+    let mut hand = Hand::new();
+    hand.glide(40, 0, &[(1, (50_000, 40_000), STILL)]);
+    let at = hand.shared.position();
+    hand.glide(12, 1, &[(1, (50_000, 40_000), (70, 50))]);
+    hand.glide(3, 0, &[(1, (50_770, 40_550), STILL)]);
+    assert_eq!(hand.shared.position(), at);
+    assert_eq!(hand.guest.tablet, [1, 0]);
+    // Further, it drags, from where it was without a jump.
+    hand.glide(10, 1, &[(1, (50_770, 40_550), STILL)]);
+    let mut before = hand.shared.position().0;
+    for n in 1..40 {
+        hand.pad(1, &[f(1, 50_770 + n * 200, 40_550)]);
+        let now = hand.shared.position().0;
+        assert!((0..20).contains(&(now - before)), "{before} to {now}");
+        before = now;
+    }
+    assert!(before > at.0 + 150);
+}
+
+/// A finger that lands, rolls and presses at once clicks where it landed.
+#[test]
+fn a_quick_press_clicks_where_the_finger_landed() {
+    let mut hand = Hand::new();
+    let at = hand.shared.position();
+    hand.glide(8, 0, &[(1, (50_000, 40_000), (100, 60))]);
+    assert_ne!(hand.shared.position(), at);
+    hand.glide(8, 1, &[(1, (50_800, 40_480), STILL)]);
+    assert_eq!(hand.shared.position(), at);
+    hand.off(50);
+    assert_eq!(hand.guest.tablet, [1, 0]);
+}
+
+/// A finger already moving as the button goes down drags on at once.
+#[test]
+fn a_press_in_motion_keeps_moving() {
+    let mut hand = Hand::new();
+    hand.glide(40, 0, &[(1, (30_000, 40_000), (400, 0))]);
+    let at = hand.shared.position().0;
+    hand.pad(1, &[f(1, 46_000, 40_000)]);
+    assert!(hand.shared.position().0 > at);
+}
+
 #[test]
 fn a_click_is_told_with_its_place_and_when_macos_read_it() {
     let mut hand = Hand::new();
