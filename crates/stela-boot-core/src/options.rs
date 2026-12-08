@@ -951,6 +951,11 @@ pub struct System {
     /// package budget to the integrated GPU
     /// ([`crate::host_performance::INTEL_BALANCED`]).
     pub cpu_balanced: bool,
+    /// Hold Intel cores at their highest level (`--no-cpu-balanced`) where
+    /// a low-power laptop drawing on its integrated GPU takes the balanced
+    /// request by default ([`crate::cpu_balance::decide`]); it wins over
+    /// `--cpu-balanced`.
+    pub no_cpu_balanced: bool,
     /// Let the brightness keys drive the GPU's own Linux backlight
     /// (`BACKLIGHT_RAW`, such as amdgpu's for an OLED panel) instead of
     /// ACPI's `_BCM` wherever it has one, nouveau's too, where without it
@@ -1119,6 +1124,7 @@ impl Default for System {
             hle: false,
             hle_off: Vec::new(),
             cpu_balanced: false,
+            no_cpu_balanced: false,
             panel_backlight: false,
             intel_wifi_wide: false,
             no_intel_wifi_wide: false,
@@ -1831,6 +1837,7 @@ impl fmt::Display for System {
             (!self.hle_off.is_empty()).then(|| Routines(&self.hle_off)),
         )?;
         line.flag("--cpu-balanced", self.cpu_balanced)?;
+        line.flag("--no-cpu-balanced", self.no_cpu_balanced)?;
         line.flag("--panel-backlight", self.panel_backlight)?;
         line.flag("--intel-wifi-wide", self.intel_wifi_wide)?;
         line.flag(NO_INTEL_WIFI_WIDE, self.no_intel_wifi_wide)?;

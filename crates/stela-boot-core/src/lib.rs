@@ -33,6 +33,7 @@ pub mod chosen_disk;
 pub mod client_fault;
 pub mod console_lines;
 #[cfg(feature = "native-acpi")]
+pub mod cpu_balance;
 pub mod crs;
 pub mod device_memory;
 pub mod disk_speed;

@@ -2437,6 +2437,27 @@ fn cold_refusal(
 /// boot screen and the log.
 pub(super) use stela_boot_core::gpu_step::Refused;
 
+/// Whether the GPU chosen to draw is an integrated one i915 drives, whose
+/// power the cores share (`stela_boot_core::cpu_balance`).
+pub(super) static INTEGRATED_I915_DRAWS: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
+/// Keep [`INTEGRATED_I915_DRAWS`] for `drawing`, the census index of the GPU
+/// chosen to draw.
+fn note_drawing(
+    adapters: &[gpu::Adapter],
+    found: &[stela_drivers::gpu::selection::Found],
+    drawing: Option<usize>,
+) {
+    let shares = drawing.is_some_and(|index| {
+        found[index]
+            .stack
+            .is_ok_and(|driven| driven.integrated == Some(true))
+            && GpuStack::select(&adapters[index]).is_ok_and(|stack| stack.kernel.driver == "i915")
+    });
+    INTEGRATED_I915_DRAWS.store(shares, core::sync::atomic::Ordering::Relaxed);
+}
+
 /// What [`claim_all`] chose from, kept for a fallback ([`claim_fallback`]):
 /// the census, each adapter's kind, the selection as it stands, and the GPUs
 /// that could not draw.
@@ -2635,6 +2656,12 @@ pub(super) fn claim_all(
             None => false,
         }
     });
+    // Discrete GPUs are claimed first, so the first that draws is the one.
+    let drawing = chosen.claimed.iter().copied().find(|&index| {
+        chosen.choices[index] == Choice::First
+            && found[index].stack.is_ok_and(|driven| driven.draws)
+    });
+    note_drawing(adapters, &found, drawing);
     for line in stela_boot_core::gpu_step::selection_lines(adapters, &found, &chosen, &refused) {
         output::arguments(format_args!("GPU SELECT {line}\n"));
     }
@@ -2728,6 +2755,7 @@ fn fall_back_census(
     let drawing = after.claimed.iter().copied().find(|&index| {
         after.choices[index] == Choice::First && draws(index) && !census.has_failed(index)
     });
+    note_drawing(&census.adapters, &census.found, drawing);
     let next = Next::of(&before, &after, drawing);
     for (index, stage) in failed {
         output::arguments(format_args!(
