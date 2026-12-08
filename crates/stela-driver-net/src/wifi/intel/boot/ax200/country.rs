@@ -411,16 +411,19 @@ impl<Q: BootIo, B: BiosIo, O: CountryIo> Ax200Country<'_, Q, B, O> {
                     .channel_observations(inventory)
                     .map_err(Ax200CountryError::Inventory)?;
                 let requested = self.request.unwrap().country;
-                if profile.country != requested {
+                // The CNVi bring-up takes the world domain as the firmware's own
+                // answer, whichever country was asked for and whatever the
+                // status says of it (PR #48; a 8086:a0f0 answers "IN" with
+                // "00"). The channels are then the firmware's world channels.
+                let world_fallback = self.cnvi_bring_up()
+                    && profile.country == *b"00"
+                    && (requested != *b"00" || profile.status == 4);
+                if profile.country != requested && !world_fallback {
                     return Err(Ax200CountryError::CountryMismatch {
                         requested,
                         returned: profile.country,
                     });
                 }
-                // MCC_RESP_ILLEGAL for the world domain, which the CNVi
-                // bring-up takes as the firmware's own (PR #48).
-                let world_fallback =
-                    self.cnvi_bring_up() && requested == *b"00" && profile.status == 4;
                 if !matches!(profile.status, 0 | 1) && !world_fallback {
                     return Err(Ax200CountryError::Rejected(profile.status));
                 }
