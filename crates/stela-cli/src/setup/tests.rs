@@ -8502,3 +8502,55 @@ fn a_new_stick_s_log_is_as_long_as_its_efi_partition_allows() {
         assert_eq!(stick_log(&f), vec![0; bytes as usize]);
     }
 }
+
+/// Issue #120: a hand-added `--gpu-aspm off` was gone after each update.
+#[test]
+fn an_update_keeps_the_options_the_user_added() {
+    let mut f = fixture(64 * GIB, false);
+    add_installed_disk(&mut f, &[], &[]);
+    setup(&environment(&f.host), installed_command(&f)).unwrap();
+    let options = f.esp.join(efi::OPTIONS);
+    let choices = f.esp.join(CHOICES_PATH);
+    let plain = (
+        fs::read_to_string(&options).unwrap(),
+        fs::read_to_string(&choices).unwrap(),
+    );
+    let first = Choices::parse(&plain.1).unwrap().entries[0].options.clone();
+    let edit = |extra: &str| {
+        let edited = plain.1.replacen(&first, &format!("{first} {extra}"), 1);
+        fs::write(&choices, edited.replace('\n', "\r\n")).unwrap();
+        fs::write(&options, format!("{} {extra}\r\n", plain.0.trim())).unwrap();
+    };
+    let lines = || {
+        let choices = Choices::parse(&fs::read_to_string(&choices).unwrap()).unwrap();
+        (fs::read_to_string(&options).unwrap(), choices.entries)
+    };
+    let kept = |report: &str| {
+        let (line, entries) = lines();
+        assert_eq!(line, format!("{} --gpu-aspm off\n", plain.0.trim()));
+        assert_eq!(entries[0].options, format!("{first} --gpu-aspm off"));
+        assert!(entries[1..].iter().all(|e| !e.options.contains("aspm")));
+        assert!(report.contains("you added: --gpu-aspm off\n"), "{report}");
+        assert!(report.contains("not start with: --gone 5\n"), "{report}");
+    };
+    // An added option is no problem; one this version does not take is.
+    edit("--gpu-aspm off");
+    rerun(&f, |c| c.action = Action::Status).unwrap();
+    edit("--gpu-aspm off --gone 5");
+    let status = rerun(&f, |c| c.action = Action::Status)
+        .unwrap_err()
+        .to_string();
+    assert!(status.contains("startup choices differ"), "{status}");
+    let new_efi = f._dir.path().join("new.efi");
+    fs::write(&new_efi, efi_image(b"stela-2")).unwrap();
+    let report = rerun(&f, |c| {
+        c.action = Action::UpdateStela;
+        c.efi = Some(new_efi.clone());
+    })
+    .unwrap();
+    kept(&report);
+    // The record keeps setup's own line, so the next update tells them apart.
+    assert_eq!(record(&f).options, plain.0);
+    edit("--gpu-aspm off --gone 5");
+    kept(&rerun(&f, |c| c.action = Action::Repair).unwrap());
+}

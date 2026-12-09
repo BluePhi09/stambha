@@ -53,6 +53,7 @@
 //! restore bundles. Every path takes `--dry-run`. A `stela.efi`
 //! whose mount interface (`stela_loader::mount_interface`) differs from this
 //! `stela`'s is refused.
+mod added;
 mod addresses;
 mod assets;
 mod bundle;
