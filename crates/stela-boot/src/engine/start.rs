@@ -3836,7 +3836,12 @@ fn start_devices(
             });
             #[cfg(feature = "nvk")]
             gpu::display::set_hybrid_scanout(options.hybrid_scanout());
-            gpu::link::choose(options.gpu_aspm());
+            gpu::link::choose(
+                options,
+                host_firmware
+                    .as_deref()
+                    .map(|catalog| catalog as &dyn stela_drivers::firmware::Provider),
+            );
             #[cfg(feature = "nvk")]
             stela_drivers::gpu::metal::capabilities::set_strict_families(
                 options.gpu_strict_families,
