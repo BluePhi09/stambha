@@ -639,3 +639,51 @@ fn unchanged_pinned_prefetch_and_enable_match_except_explicit_polling_irq_policy
         );
     }
 }
+
+/// The MT7921's `0x41f23c` resolves through the fixed map to BAR offset
+/// `0x9f23c`. A block this function does not decode answers all ones there,
+/// before the write as well as after it, which BOOT 0.6.5-custom-1 saw on
+/// this board while `MT_CONN_ON_LPCTL` and `MT_HW_CHIPID` still answered:
+/// that is an unobservable register, not a function that has gone away.
+#[test]
+fn a_register_block_that_reads_all_ones_is_not_a_dead_function() {
+    let mut m = Model {
+        ignore_write: Some(0x9f23c),
+        ..Model::default()
+    };
+    m.registers.insert(0x9f23c, u32::MAX);
+    let mut c = setup(Chip::Mt7921, m);
+    let result = block_on(c.prepare_firmware(false));
+    assert!(
+        !matches!(
+            result,
+            Err(Error::Readback {
+                address: 0x41f23c,
+                ..
+            }) | Err(Error::Unavailable { address: 0x41f23c })
+        ),
+        "{result:?}"
+    );
+}
+
+/// A register that does take the write but reads back something that is
+/// neither 0 nor all ones is still the fault it was: the write reached it
+/// and did not do what the donor expects.
+#[test]
+fn a_register_that_keeps_a_value_the_write_did_not_set_is_a_fault() {
+    let mut m = Model {
+        ignore_write: Some(0x9f23c),
+        ..Model::default()
+    };
+    m.registers.insert(0x9f23c, 0x1234);
+    let mut c = setup(Chip::Mt7921, m);
+    assert!(matches!(
+        block_on(c.prepare_firmware(false)),
+        Err(Error::Readback {
+            address: 0x41f23c,
+            expected: 0,
+            actual: 0x1234,
+            ..
+        })
+    ));
+}
