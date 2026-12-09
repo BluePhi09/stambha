@@ -582,7 +582,7 @@ pub(crate) mod tests {
             alignment: usize,
             attribute: crate::bus::dma::memory::CacheAttribute,
         ) -> Result<crate::bus::dma::memory::PinnedPages, MemoryError> {
-            let pages = bytes.next_multiple_of(4096) / 4096;
+            let pages = bytes.div_ceil(4096);
             let used = self.used.load(Ordering::Relaxed);
             if used + pages > self.pages {
                 return Err(MemoryError::OutOfMemory);
