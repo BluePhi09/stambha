@@ -366,8 +366,8 @@ impl Device<'_> {
                 }
                 // The command header, then the 20-byte body's rest.
                 let mut frame = bytes[24..].to_vec();
-                if frame[0] & 0x88 == 0x88 {
-                    // The dword pad after the QoS header.
+                if bytes[7] & 0x20 != 0 {
+                    // `TX_CMD_OFFLD_PAD`: the dword pad after the QoS header.
                     frame.drain(26..28);
                 }
                 match u16::from_le_bytes([frame[0], frame[1]]) & 0xfc {
@@ -1804,6 +1804,32 @@ fn frames_that_wait_together_leave_as_an_amsdu_the_firmware_allows() {
     let sequence = |frame: &[u8]| u16::from_le_bytes([frame[22], frame[23]]) >> 4;
     assert_eq!(sequence(&device.air[sent + 1]), sequence(aggregate) + 1);
     assert_eq!(device.air[sent + 1][24] & 0x80, 0);
+}
+
+#[test]
+fn a_burst_past_what_a_tid_holds_waits_instead_of_losing_its_oldest() {
+    if crate::test_process::isolate_model() {
+        return;
+    }
+    let native = Native::default();
+    let (mut wifi, mut device) = connect(&native, true);
+    let frame = |n: u8| [&[9; 6][..], &LOCAL, &[8, 0], &[0x45], &[0; 50], &[n]].concat();
+    // The first frame adds TID 0's queue.
+    wifi.transmit(&frame(255)).unwrap();
+    settle(&mut wifi, &mut device);
+    let sent = device.air.len();
+    for n in 0..64 {
+        wifi.transmit(&frame(n)).unwrap();
+    }
+    assert_eq!(wifi.transmit(&frame(64)), Err(crate::LinkError::Busy));
+    settle(&mut wifi, &mut device);
+    wifi.transmit(&frame(64)).unwrap();
+    settle(&mut wifi, &mut device);
+    let last: Vec<u8> = device.air[sent..]
+        .iter()
+        .map(|frame| *frame.last().unwrap())
+        .collect();
+    assert_eq!(last, (0..=64).collect::<Vec<u8>>());
 }
 
 #[test]

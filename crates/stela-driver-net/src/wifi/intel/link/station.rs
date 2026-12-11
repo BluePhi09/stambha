@@ -287,6 +287,8 @@ pub(super) struct Client {
     held: [VecDeque<Held>; 16],
     /// TIDs with an added or requested queue.
     requested: u16,
+    /// TIDs whose queue takes frames.
+    flowing: u16,
     session: Session,
     /// A management exchange's frame awaits its TX response.
     exchange: bool,
@@ -347,6 +349,7 @@ impl Client {
             fifos: None,
             held: core::array::from_fn(|_| VecDeque::new()),
             requested: 1 << MANAGEMENT_TID,
+            flowing: 0,
             session: Session::Off,
             exchange: false,
             admitted: None,
@@ -406,6 +409,17 @@ impl Client {
         self.leaving = false;
     }
 
+    /// Whether `ethernet` waits for the next service, as a frame behind
+    /// `ieee80211_stop_queue` does: its TID's queue takes frames, but holds
+    /// [`MAX_HELD`] before it. A TID without a queue yet drops its oldest.
+    fn backed_up(&self, ethernet: &[u8]) -> bool {
+        let Some(context) = &self.context else {
+            return false;
+        };
+        let tid = data::data_tid(context, None, None, ethernet).unwrap_or(MANAGEMENT_TID);
+        self.flowing & 1 << tid != 0 && self.held[usize::from(tid)].len() >= MAX_HELD
+    }
+
     fn reset(&mut self) {
         self.steps.clear();
         self.outbox.clear();
@@ -414,6 +428,7 @@ impl Client {
         self.amsdu = (0, 0);
         self.held.iter_mut().for_each(VecDeque::clear);
         self.requested = 1 << MANAGEMENT_TID;
+        self.flowing = 0;
         self.session = Session::Off;
         self.exchange = false;
         self.admitted = None;
@@ -1567,6 +1582,7 @@ impl<Q: BootIo, B: BiosIo> Wifi<Q, B> {
             if !queue.has_queue(tid) {
                 continue;
             }
+            self.client.flowing |= 1 << tid;
             while self.client.waiting.is_none() && queue.space(tid) != 0 {
                 let Some(held) = self.client.held[usize::from(tid)].pop_front() else {
                     break;
@@ -2191,6 +2207,9 @@ impl<Q: BootIo, B: BiosIo> Link for Wifi<Q, B> {
     fn transmit(&mut self, frame: &[u8]) -> Result<(), LinkError> {
         if !self.client.port_open {
             return Err(LinkError::NoCarrier);
+        }
+        if self.client.backed_up(frame) {
+            return Err(LinkError::Busy);
         }
         self.send(frame, TxClass::Data)
             .map_err(|error| match error {
