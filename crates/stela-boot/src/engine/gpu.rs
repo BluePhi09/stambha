@@ -1324,12 +1324,8 @@ impl Platform for Host {
         }
     }
 
-    fn map_pages(&self, physical: &[u64], write_combining: bool) -> Option<*mut c_void> {
-        let cache = if write_combining {
-            Cache::WriteCombining
-        } else {
-            Cache::WriteBack
-        };
+    fn map_pages(&self, physical: &[u64], protection: u64) -> Option<*mut c_void> {
+        let cache = page_window::cache_of(protection);
         self.map(physical.len(), |page| physical[page as usize], cache)
     }
 
