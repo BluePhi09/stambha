@@ -142,6 +142,16 @@ pub fn takeover(adapter: &Adapter) -> crate::cold::Takeover {
     }
 }
 
+/// Whether the firmware's picture on the adapter shows a discrete GPU's
+/// frames better than amdgpu does: Picasso's, which amdgpu started on no
+/// boot so far, so a laptop's panel wired to it went dark (Ryzen 7 3750H
+/// beside a GTX 1650), where the picture showed them by copy as long as the
+/// image held no amdgpu. To go once a boot without the claim's reset
+/// ([`takeover`]) starts it.
+pub fn keeps_picture(adapter: &Adapter) -> bool {
+    adapter.device == PICASSO
+}
+
 /// The name amdgpu's interface gives the family `family`
 /// (`AMDGPU_FAMILY_*` without its prefix), which its device query answers.
 pub fn family_name(family: u32) -> Option<&'static str> {
