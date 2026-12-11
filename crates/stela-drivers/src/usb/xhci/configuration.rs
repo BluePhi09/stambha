@@ -231,6 +231,13 @@ pub(super) fn plan_with_controller(
         hid::CLASS => hid::plan(interface),
         cdc::COMMUNICATIONS => cdc::plan(interface, all),
         bluetooth::CLASS => bluetooth::Binding::new(device, interface).map(Plan::Bluetooth),
+        // Without `--iphone-tethering` no driver takes the interface.
+        0xff if interface.subclass == iphone::SUBCLASS
+            && interface.protocol == iphone::PROTOCOL
+            && controller.is_none_or(|c| c.iphone_tethering) =>
+        {
+            iphone::plan(device, interface, all)
+        }
         0xff if bluetooth::broadcom::is_vendor_interface(device, interface) => {
             bluetooth::Binding::new(device, interface).map(Plan::Bluetooth)
         }
@@ -308,6 +315,40 @@ pub(super) fn select_with_controller(
     device: &mut Device,
     controller: Option<&Controller>,
 ) -> Result<(), &'static str> {
+    // An Apple phone that offers USB tethering must be asked for the
+    // configuration that carries it: the configurations that come first are
+    // for its still images and files, and the generic supported-function
+    // score does not know the tethering interface. The first tethering
+    // configuration whose interface also survives sanitization and plans is
+    // the one taken: a configuration whose bulk endpoints sanitization
+    // dropped, or whose tethering interface does not plan, is skipped —
+    // binding would reject it, and a later configuration may carry a usable
+    // one — and a phone with no such configuration falls to the score below.
+    // Without `--iphone-tethering` every phone does, so it keeps the
+    // configuration it had before the driver.
+    let tethering = match controller.is_none_or(|c| c.iphone_tethering) {
+        true => iphone::configurations(device),
+        false => Vec::new(),
+    };
+    for index in tethering {
+        let Ok(configuration) = sanitize(&device.configurations[index], device.speed) else {
+            continue;
+        };
+        device.configuration = configuration;
+        let all = interfaces(&device.configuration);
+        let tethering = all
+            .iter()
+            .filter(|interface| primary(interface))
+            .any(|interface| {
+                matches!(
+                    plan_with_controller(device, interface, &all, controller),
+                    Ok(Plan::Iphone(_))
+                )
+            });
+        if tethering {
+            return Ok(());
+        }
+    }
     let mut candidates = Vec::new();
     for index in 0..device.configurations.len() {
         let Ok(configuration) = sanitize(&device.configurations[index], device.speed) else {
