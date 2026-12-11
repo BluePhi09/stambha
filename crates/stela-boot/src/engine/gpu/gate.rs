@@ -1216,14 +1216,9 @@ fn report_lock(tsc_hz: u64) {
             let deferrals = calls.deferrals.swap(0, Ordering::Relaxed);
             let held = calls.held.load(Ordering::Relaxed);
             let waited = calls.waited.load(Ordering::Relaxed);
-            (key != 0 && (held | waited | compiled) != 0).then_some((
-                key - 1,
-                held,
-                waited,
-                longest_wait,
-                compiled,
-                deferrals,
-            ))
+            // Lazily: an unused slot's key is 0.
+            (key != 0 && (held | waited | compiled) != 0)
+                .then(|| (key - 1, held, waited, longest_wait, compiled, deferrals))
         })
         .collect();
     if rows.is_empty() {
