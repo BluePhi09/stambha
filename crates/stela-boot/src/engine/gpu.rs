@@ -2483,7 +2483,10 @@ impl Census {
         use stela_drivers::gpu::selection::Choice;
         let mut words = Vec::new();
         for (index, adapter) in self.adapters.iter().enumerate() {
-            if !matches!(self.chosen.choices[index], Choice::Left { .. }) {
+            if !matches!(
+                self.chosen.choices[index],
+                Choice::Left { .. } | Choice::Picture { .. }
+            ) {
                 continue;
             }
             let Some(before) = GpuStack::select(adapter).ok().and_then(before::of) else {
