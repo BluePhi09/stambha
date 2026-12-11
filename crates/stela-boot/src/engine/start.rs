@@ -262,15 +262,6 @@ fn start(handoff: u64) -> Started {
             lines,
         )
     });
-    // SAFETY: CPL0 on the boot processor, which runs PE 0, with interrupts
-    // off and its descriptors installed; nothing else writes its P-state
-    // registers. After the stop record is armed, so that a fault here
-    // leaves its report. The APs ask for theirs when they are ready.
-    unsafe {
-        stela_boot_core::host_performance::request_full_performance(
-            &mut host::pmu::PerformanceRegisters,
-        )
-    };
     // Use the physmap directly: its CPU and physical bases have the
     // same alignment phase. A separately placed heap alias cannot in general
     // satisfy higher-order CPU/physical page alignment simultaneously.
@@ -287,9 +278,18 @@ fn start(handoff: u64) -> Started {
         handoff.tsc_source,
         handoff.tsc_tolerance_ppm,
     );
-    // Before any AP: the boot processor's class, its caches, clock and
-    // memory, with its heap's buffer (`HOST SPEED`).
-    super::speed::calibrate_once();
+    // The screen first: a freeze or a stop between the loader's last step
+    // and the engine's screen showed only that step, finished, with nothing
+    // named (a Latitude E5470 on 0.6.5). From here each part names itself.
+    crate::status::set_clock(handoff.tsc_hz);
+    crate::status::take_screen(
+        handoff
+            .screen
+            .map(|screen| screen.relocated(layout::physical(screen.base as u64) as usize)),
+    );
+    crate::status::replay(&handoff.history[..handoff.history_bytes]);
+    crate::status::begin("Starting Stambha's engine");
+    crate::status::progress("memory");
     // SAFETY: this loader-owned private seed is held in the shared physmap,
     // exclusively consumed here before any native service is published.
     if let Err(error) = unsafe { crate::random::initialize(handoff.random_seed) } {
@@ -322,11 +322,11 @@ fn start(handoff: u64) -> Started {
     if let Err(error) = unsafe { crate::native_memory::initialize_low_dma(handoff.low_dma) } {
         output::arguments(format_args!("HOST LOW DMA memory unavailable: {error:?}\n"));
     }
+    crate::status::progress("firmware files");
     // SAFETY: loader-reserved immutable pages, kept in every shared-window
     // physmap; metadata and Arc are created in this active engine allocator.
     let host_firmware = unsafe { crate::host_firmware::after_ebs(&handoff.host_firmware) }
         .unwrap_or_else(|error| output::fatal(error));
-    crate::status::set_clock(handoff.tsc_hz);
     // Before any AP agrees with the BSP through a software offset: from
     // then on the drivers' times and deadlines read the BSP's counter on
     // every core, as the engine's own reads do, and never one earlier than
@@ -335,12 +335,7 @@ fn start(handoff: u64) -> Started {
     stela_drivers::on_wait(crate::status::tick);
     stela_drivers::on_work(device_starting);
     stela_drivers::budget::on_processor(processor_gs);
-    crate::status::take_screen(
-        handoff
-            .screen
-            .map(|screen| screen.relocated(layout::physical(screen.base as u64) as usize)),
-    );
-    crate::status::replay(&handoff.history[..handoff.history_bytes]);
+    crate::status::progress("settings");
     crate::host_inventory::restore(&handoff.host[..handoff.host_bytes.min(handoff.host.len())]);
     output::arguments(format_args!(
         "STAMBHA SYSTEM ENGINE window={:#x} placement={:?} tsc_hz={} guest_ranges={} \
@@ -375,17 +370,10 @@ fn start(handoff: u64) -> Started {
         if options.audio { "on" } else { "off" },
         if options.bluetooth_lend { "on" } else { "off" },
     ));
-    // The boot processor asked for full speed before the options were
-    // read; under `--cpu-balanced` it asks again, and the APs, which ask
-    // when they are ready, take the balanced request from the start.
+    // Before any processor asks for its speed ([`ask_for_speed`]).
     if options.cpu_balanced {
         stela_boot_core::host_performance::INTEL_BALANCED
             .store(true, core::sync::atomic::Ordering::Relaxed);
-        // SAFETY: as the request above: CPL0 on the boot processor with
-        // interrupts off; nothing else writes its P-state registers yet.
-        unsafe {
-            stela_boot_core::host_performance::request_again(&mut host::pmu::PerformanceRegisters)
-        };
     }
     // The GPU's own Linux backlight takes the brightness keys only when asked.
     if options.panel_backlight {
@@ -402,6 +390,7 @@ fn start(handoff: u64) -> Started {
     if options.profile {
         super::large_blocks::track_profile();
     }
+    crate::status::progress("processors");
     // SAFETY: the loader handoff and all reservations stay pinned in the physmap.
     let native_processors = unsafe { crate::native_smp::validate(handoff, options.native_cores) }
         .unwrap_or_else(|error| output::fatal(error));
@@ -416,6 +405,36 @@ fn start(handoff: u64) -> Started {
         host_firmware,
         native_processors,
     }
+}
+
+/// The boot processor asks for full performance, then measures its class
+/// (`HOST SPEED`). After [`start_platform`], as Linux's intel_pstate comes
+/// after its ACPI processor _OSC: an interrupt of Intel's
+/// hardware-controlled P-states goes to system management code until _OSC
+/// bit 12 tells the firmware that the operating system takes it, and on
+/// Skylake PCs that code froze (Linux a21211672c9a). Until then the other
+/// processors are parked too, where an SMI that waits for every processor
+/// returns. Asked as the engine's first act, as 0.6.5 did, a Latitude E5470
+/// stopped there with nothing named. The APs ask when they are ready.
+fn ask_for_speed() {
+    let flags: u64;
+    // SAFETY: reads RFLAGS and masks this processor's interrupts; the
+    // branch below turns them on again only where they were on.
+    unsafe { core::arch::asm!("pushfq", "pop {}", "cli", out(reg) flags) };
+    // SAFETY: CPL0 on the boot processor, which runs PE 0, with interrupts
+    // off and its descriptors installed, before any guest code; nothing
+    // else writes its P-state registers.
+    unsafe {
+        stela_boot_core::host_performance::request_full_performance(
+            &mut host::pmu::PerformanceRegisters,
+        )
+    };
+    if flags & (1 << 9) != 0 {
+        // SAFETY: interrupts were on when this function masked them.
+        unsafe { core::arch::asm!("sti", options(nomem, nostack)) };
+    }
+    // Before any AP's class: this processor's caches, clock and memory.
+    super::speed::calibrate_once();
 }
 
 /// The installed host with its platform and devices, and the guest's RAM
@@ -510,6 +529,7 @@ fn open_host(
         remappers,
         work: kernel_work,
     } = start_platform(handoff, &mut host_owner, options, native_processors);
+    ask_for_speed();
     // The signing service is asked only during an install, so a boot that
     // installs nothing leaves the adapter to the guest. An install without a
     // medium partition also streams its remote image.
