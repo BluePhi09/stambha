@@ -2281,7 +2281,8 @@ pub unsafe fn open(
     let not_driven = devices
         .unsupported
         .iter()
-        .filter(|(_, class, _)| class[0] == 0x01)
+        // Mass storage, or an SD and eMMC host.
+        .filter(|(_, class, _)| matches!(class, [0x01, ..] | [0x08, 0x05, _]))
         .map(|(address, _, why)| format!("{address} {why}"))
         .chain(
             devices
