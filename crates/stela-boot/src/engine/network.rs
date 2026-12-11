@@ -1270,15 +1270,13 @@ impl GuestNetwork {
         // next is chosen; with none left, macOS starts without a network.
         let mut usable = alloc::vec![true; links.devices.len()];
         let link = loop {
-            let Some(index) =
-                network_link::usable_guest_adapter(
-                    &carriers,
-                    &wireless,
-                    &iphone,
-                    &usable,
-                    wifi_configured,
-                )
-            else {
+            let Some(index) = network_link::usable_guest_adapter(
+                &carriers,
+                &wireless,
+                &iphone,
+                &usable,
+                wifi_configured,
+            ) else {
                 return Err(refuse!(
                     "the guest network needs a host network adapter with a station address; \
                      none left has one"
