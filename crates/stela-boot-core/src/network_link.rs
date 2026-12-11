@@ -98,7 +98,8 @@ pub const WIRED_WAIT_MS: u64 = 4_000;
 /// has `carriers` yet, the Wi-Fi chip has no network of its own to join, so
 /// a cable is to win, and a wired adapter is there that cannot take over
 /// later ([`guest_switch`]) because its driver does not write the guest's
-/// station address (`adopts`).
+/// station address (`adopts`), or an Intel PCH port, which is waited for
+/// although it can.
 pub fn wired_wait(carriers: &[bool], wireless: &[bool], adopts: &[bool]) -> bool {
     !carriers.contains(&true)
         && wireless.contains(&true)

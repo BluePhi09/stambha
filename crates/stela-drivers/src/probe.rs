@@ -448,6 +448,14 @@ impl Adapter {
         matches!(self, Self::Pch(_))
     }
 
+    /// Whether the choice of macOS's adapter leaves this one out of its wait
+    /// for a wired link (`network_link::wired_wait`), as it takes over by
+    /// itself. An Intel PCH port does too, but is still waited for: a PC
+    /// with a cable in it keeps starting on the cable.
+    pub fn unawaited(&self) -> bool {
+        self.adopts_station() && !matches!(self, Self::Pch(_))
+    }
+
     /// Whether the adapter is a Wi-Fi radio rather than a wired port.
     pub fn wireless(&self) -> bool {
         match self {
@@ -500,9 +508,12 @@ impl Link for Adapter {
         }
     }
     /// The wired adapters whose drivers write their station address: the
-    /// RTL8168 family's and the AX88179/178A's.
+    /// RTL8168 family's, the AX88179/178A's and Intel's PCH ports' (I219),
+    /// which were stopped for the whole boot once macOS's network went to a
+    /// Wi-Fi chip, so that a cable did nothing.
     fn adopts_station(&self) -> bool {
         match self {
+            Self::Pch(device) => device.adopts_station(),
             Self::Realtek(device) => device.adopts_station(),
             Self::UsbVendor(device) => device.adopts_station(),
             _ => false,
@@ -510,6 +521,7 @@ impl Link for Adapter {
     }
     fn adopt_station(&mut self, mac: Mac) -> bool {
         match self {
+            Self::Pch(device) => device.adopt_station(mac),
             Self::Realtek(device) => device.adopt_station(mac),
             Self::UsbVendor(device) => device.adopt_station(mac),
             _ => false,
