@@ -60,8 +60,8 @@ pub(super) fn polled(failure: Option<&str>, ac_failure: Option<&str>, took_ms: u
     let polled = RELAY.polled(failure.is_some(), ac_failure.is_some(), took_ms);
     if let Some(failure) = ac_failure.filter(|_| polled.ac_failed) {
         output::arguments(format_args!(
-            "POWER battery: reading the host's AC adapter failed ({failure}); the battery is              read without it, and this is not said again until one succeeds
-"
+            "POWER battery: reading the host's AC adapter failed ({failure}); the battery is \
+             read without it, and this is not said again until one succeeds\n"
         ));
     }
     if let Some(failure) = failure.filter(|_| polled.failed) {
