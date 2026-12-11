@@ -1992,6 +1992,7 @@ impl HostAcpi {
             let started = host::fresh_counter();
             let mut power = self.power.borrow_mut();
             let mut failure = None;
+            let mut ac_failure = None;
             for battery in &mut power.batteries {
                 if let Err(error) = battery.refresh_state() {
                     failure = Some(alloc::format!("battery {error:?}"));
@@ -2000,12 +2001,12 @@ impl HostAcpi {
             if let Some(ac) = &mut power.ac
                 && let Err(error) = ac.refresh()
             {
-                failure = Some(alloc::format!("AC adapter {error:?}"));
+                ac_failure = Some(alloc::format!("{error:?}"));
             }
             super::battery::publish(&power);
             drop(power);
             let took = host::fresh_counter().wrapping_sub(started) / (host::COUNTER_HZ / 1000);
-            super::battery::polled(failure.as_deref(), took);
+            super::battery::polled(failure.as_deref(), ac_failure.as_deref(), took);
         }
         self.service_ucsi();
         // SAFETY: run Notify/_Q work queued by device methods on the BSP.
