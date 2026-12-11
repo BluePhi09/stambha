@@ -57,7 +57,7 @@ use stela_engine::translations::writer::{self, Entries, Event, Writer};
 use stela_engine::translations::{Record, StoredRecord};
 use stela_formats::journal::{self, Commit, DATA_START, SLOT_BYTES};
 use stela_formats::payload::pieces::Extent;
-use stela_runtime::pc::fat32::Fat32;
+use stela_runtime::pc::fat32;
 use stela_runtime::pc::gpt::Guid;
 use stela_runtime::translation_bulk::{self, Asked, Bulk, BulkReader, FileRead, Planned, Span};
 use stela_runtime::translation_store;
@@ -1887,9 +1887,11 @@ pub fn with_store_file<R>(
             .partition
             .take()
             .ok_or("the store's partition is not open")?;
-        let mut volume = Fat32::open(Bytes::new(partition)).map_err(|error| format!("{error}"))?;
-        let file = volume.file(&format!("{}/{name}", DIRECTORY.replace('\\', "/")));
-        let mut device = volume.into_inner().into_inner();
+        let mut bytes = Bytes::new(partition);
+        let path = format!("{}/{name}", DIRECTORY.replace('\\', "/"));
+        // The partition goes back whatever fails, for the next write.
+        let file = fat32::file_on(&mut bytes, &path);
+        let mut device = bytes.into_inner();
         let result = file
             .map(|file| f(&mut *device, &file.extents))
             .map_err(|error| format!("{error}"));
