@@ -280,7 +280,8 @@ fn start(handoff: u64) -> Started {
     );
     // The screen first: a freeze or a stop between the loader's last step
     // and the engine's screen showed only that step, finished, with nothing
-    // named (a Latitude E5470 on 0.6.5). From here each part names itself.
+    // named (a Latitude E5470 on 0.6.5). From here each part names itself,
+    // drawn whole before it starts (`status::progress_shown`).
     crate::status::set_clock(handoff.tsc_hz);
     crate::status::take_screen(
         handoff
@@ -289,7 +290,7 @@ fn start(handoff: u64) -> Started {
     );
     crate::status::replay(&handoff.history[..handoff.history_bytes]);
     crate::status::begin("Starting Stambha's engine");
-    crate::status::progress("memory");
+    crate::status::progress_shown("memory");
     // SAFETY: this loader-owned private seed is held in the shared physmap,
     // exclusively consumed here before any native service is published.
     if let Err(error) = unsafe { crate::random::initialize(handoff.random_seed) } {
@@ -322,7 +323,7 @@ fn start(handoff: u64) -> Started {
     if let Err(error) = unsafe { crate::native_memory::initialize_low_dma(handoff.low_dma) } {
         output::arguments(format_args!("HOST LOW DMA memory unavailable: {error:?}\n"));
     }
-    crate::status::progress("firmware files");
+    crate::status::progress_shown("firmware files");
     // SAFETY: loader-reserved immutable pages, kept in every shared-window
     // physmap; metadata and Arc are created in this active engine allocator.
     let host_firmware = unsafe { crate::host_firmware::after_ebs(&handoff.host_firmware) }
@@ -335,7 +336,7 @@ fn start(handoff: u64) -> Started {
     stela_drivers::on_wait(crate::status::tick);
     stela_drivers::on_work(device_starting);
     stela_drivers::budget::on_processor(processor_gs);
-    crate::status::progress("settings");
+    crate::status::progress_shown("settings");
     crate::host_inventory::restore(&handoff.host[..handoff.host_bytes.min(handoff.host.len())]);
     output::arguments(format_args!(
         "STAMBHA SYSTEM ENGINE window={:#x} placement={:?} tsc_hz={} guest_ranges={} \
@@ -391,7 +392,7 @@ fn start(handoff: u64) -> Started {
     if options.profile {
         super::large_blocks::track_profile();
     }
-    crate::status::progress("processors");
+    crate::status::progress_shown("processors");
     // SAFETY: the loader handoff and all reservations stay pinned in the physmap.
     let native_processors = unsafe { crate::native_smp::validate(handoff, options.native_cores) }
         .unwrap_or_else(|error| output::fatal(error));
