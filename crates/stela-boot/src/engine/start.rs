@@ -377,15 +377,10 @@ fn start(handoff: u64) -> Started {
     ));
     // The boot processor asked for full speed before the options were
     // read; under `--cpu-balanced` it asks again, and the APs, which ask
-    // when they are ready, take the balanced request from the start.
-    if options.cpu_balanced {
-        stela_boot_core::host_performance::INTEL_BALANCED
-            .store(true, core::sync::atomic::Ordering::Relaxed);
-        // SAFETY: as the request above: CPL0 on the boot processor with
-        // interrupts off; nothing else writes its P-state registers yet.
-        unsafe {
-            stela_boot_core::host_performance::request_again(&mut host::pmu::PerformanceRegisters)
-        };
+    // when they are ready, take the balanced request from the start. A low-power
+    // laptop's default is decided later (`balance_processors`).
+    if options.cpu_balanced && !options.no_cpu_balanced {
+        ask_balanced();
     }
     // The GPU's own Linux backlight takes the brightness keys only when asked.
     if options.panel_backlight {
@@ -850,6 +845,44 @@ struct Processors {
     sender: crate::apic::Apic,
 }
 
+/// The package's power budget in milliwatts, zero where none was read, and
+/// the FADT's profile, `u32::MAX` without one: what [`start_platform`] read
+/// for [`balance_processors`].
+static PACKAGE_BUDGET: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static PM_PROFILE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(u32::MAX);
+
+/// Make the balanced HWP request on the boot processor, and have every
+/// processor that starts later make it. Only on the boot processor, before
+/// the others start.
+fn ask_balanced() {
+    stela_boot_core::host_performance::INTEL_BALANCED
+        .store(true, core::sync::atomic::Ordering::Relaxed);
+    // SAFETY: CPL0 on the boot processor before any other processor starts;
+    // nothing else writes its P-state registers.
+    unsafe {
+        stela_boot_core::host_performance::request_again(&mut host::pmu::PerformanceRegisters)
+    };
+}
+
+/// Decide whether the cores leave part of a low package power limit to the
+/// integrated GPU (`stela_boot_core::cpu_balance`), once the GPU that draws
+/// is chosen and before the other processors ask for their speed.
+fn balance_processors(options: &Options) {
+    use core::sync::atomic::Ordering::Relaxed;
+    let decision = stela_boot_core::cpu_balance::decide(
+        options,
+        stela_boot_core::cpu_balance::Facts {
+            pm_profile: u8::try_from(PM_PROFILE.load(Relaxed)).ok(),
+            budget: Some(PACKAGE_BUDGET.load(Relaxed)).filter(|&budget| budget != 0),
+            integrated_i915: super::gpu::INTEGRATED_I915_DRAWS.load(Relaxed),
+        },
+    );
+    output::arguments(format_args!("{}", decision.line()));
+    if decision.on() && !stela_boot_core::host_performance::INTEL_BALANCED.load(Relaxed) {
+        ask_balanced();
+    }
+}
+
 /// Start the other host processors over the guest's RAM, and run the
 /// bounded diagnostics that stop on them.
 fn start_processors(boot: Boot<'_>, host: &mut OpenedHost) -> Processors {
@@ -863,6 +896,7 @@ fn start_processors(boot: Boot<'_>, host: &mut OpenedHost) -> Processors {
         ram: ref worker_ram,
         ..
     } = *host;
+    balance_processors(options);
     crate::status::begin("Starting the other host processors");
     // The boot processor no longer runs alone; its counter keeps watching
     // its own work until the machine starts (`step_watchdog::retire`).
@@ -2972,17 +3006,19 @@ fn report_power_limits(
         // SAFETY: CPUID.06H:EAX[6] enumerates the register; reading has no
         // effect.
         .then(|| unsafe { stela_boot_core::host_clock::PACKAGE_THERM_STATUS.read() });
-    output::arguments(format_args!(
-        "{}",
-        intel_line(IntelPackage {
-            units: host::pmu::read(0x606),
-            limit,
-            mmio_limit,
-            info: host::pmu::read(0x614),
-            temperature_target: host::pmu::read(0x1a2),
-            package_status,
-        })
-    ));
+    let package = IntelPackage {
+        units: host::pmu::read(0x606),
+        limit,
+        mmio_limit,
+        info: host::pmu::read(0x614),
+        temperature_target: host::pmu::read(0x1a2),
+        package_status,
+    };
+    PACKAGE_BUDGET.store(
+        package.budget().unwrap_or(0),
+        core::sync::atomic::Ordering::Relaxed,
+    );
+    output::arguments(format_args!("{}", intel_line(package)));
 }
 
 fn start_platform(
@@ -3139,10 +3175,12 @@ fn start_platform(
     // ACPI hardware mode: a laptop by its FADT's profile runs it unless
     // --no-acpi-hardware; another PC only with --acpi-hardware. The laptop
     // features read whether it runs (`take_laptop_features`).
-    let hardware = stela_boot_core::acpi_hardware::decide(
-        options,
-        native_mmio.and_then(|mmio| stela_boot_core::laptop::pm_profile(mmio.fadt())),
+    let pm_profile = native_mmio.and_then(|mmio| stela_boot_core::laptop::pm_profile(mmio.fadt()));
+    PM_PROFILE.store(
+        pm_profile.map_or(u32::MAX, u32::from),
+        core::sync::atomic::Ordering::Relaxed,
     );
+    let hardware = stela_boot_core::acpi_hardware::decide(options, pm_profile);
     options.acpi_hardware = hardware.on();
     output::arguments(format_args!("{}", hardware.line()));
     // Loaded before the PCI census, so PCI ports whose slot power firmware

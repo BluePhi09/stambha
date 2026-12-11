@@ -173,6 +173,7 @@ impl ParseState<'_> {
                 options.hle_off = hle_routines(value().ok_or(Error::HleId)?)?;
             }
             "--cpu-balanced" => options.cpu_balanced = true,
+            "--no-cpu-balanced" => options.no_cpu_balanced = true,
             "--panel-backlight" => options.panel_backlight = true,
             "--intel-wifi-wide" => options.intel_wifi_wide = true,
             NO_INTEL_WIFI_WIDE => options.no_intel_wifi_wide = true,
