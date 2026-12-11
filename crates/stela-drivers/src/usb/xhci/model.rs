@@ -72,6 +72,10 @@ impl Controller {
     pub(crate) fn set_iphone_tethering(&mut self, on: bool) {
         self.iphone_tethering = on;
     }
+    /// Choose `device`'s configuration as this controller's enumeration does.
+    pub(crate) fn select(&self, device: &mut Device) -> Result<(), &'static str> {
+        super::configuration::select_with_controller(device, Some(self))
+    }
     /// Whether failed cancellation poisoned an endpoint.
     pub(crate) fn endpoint_poisoned(&self, slot: u8, dci: usize) -> bool {
         self.slots[usize::from(slot)].as_ref().unwrap().endpoints[dci]
