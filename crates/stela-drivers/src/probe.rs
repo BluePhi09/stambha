@@ -393,6 +393,10 @@ impl fmt::Display for Warning {
     }
 }
 
+/// An SD or eMMC host whose slot holds no medium the driver can use.
+const EMPTY_SD_SLOT: &str = "SD or eMMC slot that reads empty; storage built in as eMMC behind it \
+     has no driver here";
+
 /// A host network adapter, as a raw Ethernet link.
 pub enum Adapter {
     Virtio(VirtioNet),
@@ -2682,6 +2686,7 @@ pub unsafe fn probe_observed(
                 })
             } else if sdhci::matches(&function) {
                 let minimum = minimum_for_function!().clone();
+                let sd_class = function.class;
                 let attached = match sdhci::attach(function, handoff, dma, minimum.clone()) {
                     Ok(attached) => attached,
                     Err(failure) => {
@@ -2698,6 +2703,12 @@ pub unsafe fn probe_observed(
                     }
                     for slot in attached.failed_slots {
                         devices.owners.push(Box::new(slot));
+                    }
+                    // Said once: an eMMC built into an Intel chipset reads
+                    // as an empty slot, so its disk went missing with no
+                    // line at all (a Pixelbook Go, 8086:9d2b).
+                    if attached.cards.is_empty() && attached.failures.is_empty() {
+                        devices.unsupported.push((address, sd_class, EMPTY_SD_SLOT));
                     }
                     devices.sd_hosts.extend(attached.hosts);
                     devices.device_failures.extend(
