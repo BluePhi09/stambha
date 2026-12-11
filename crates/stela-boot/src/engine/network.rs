@@ -1229,12 +1229,12 @@ impl GuestNetwork {
             .iter()
             .map(|device| device.wireless())
             .collect();
-        let adopts: Vec<bool> = links
+        let unawaited: Vec<bool> = links
             .devices
             .iter()
-            .map(|device| device.adopts_station())
+            .map(|device| device.unawaited())
             .collect();
-        if scan_only && network_link::wired_wait(&carriers, &wireless, &adopts) {
+        if scan_only && network_link::wired_wait(&carriers, &wireless, &unawaited) {
             let start = output::now();
             while !carriers.contains(&true)
                 && output::millis_since(start) < network_link::WIRED_WAIT_MS

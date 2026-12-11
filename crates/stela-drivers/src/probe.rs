@@ -393,6 +393,10 @@ impl fmt::Display for Warning {
     }
 }
 
+/// An SD or eMMC host whose slot holds no medium the driver can use.
+const EMPTY_SD_SLOT: &str = "SD or eMMC slot that reads empty; storage built in as eMMC behind it \
+     has no driver here";
+
 /// A host network adapter, as a raw Ethernet link.
 pub enum Adapter {
     Virtio(VirtioNet),
@@ -451,6 +455,14 @@ impl Adapter {
         matches!(self, Self::Pch(_))
     }
 
+    /// Whether the choice of macOS's adapter leaves this one out of its wait
+    /// for a wired link (`network_link::wired_wait`), as it takes over by
+    /// itself. An Intel PCH port does too, but is still waited for: a PC
+    /// with a cable in it keeps starting on the cable.
+    pub fn unawaited(&self) -> bool {
+        self.adopts_station() && !matches!(self, Self::Pch(_))
+    }
+
     /// Whether the adapter is a Wi-Fi radio rather than a wired port.
     pub fn wireless(&self) -> bool {
         match self {
@@ -505,9 +517,12 @@ impl Link for Adapter {
         }
     }
     /// The wired adapters whose drivers write their station address: the
-    /// RTL8168 family's and the AX88179/178A's.
+    /// RTL8168 family's, the AX88179/178A's and Intel's PCH ports' (I219),
+    /// which were stopped for the whole boot once macOS's network went to a
+    /// Wi-Fi chip, so that a cable did nothing.
     fn adopts_station(&self) -> bool {
         match self {
+            Self::Pch(device) => device.adopts_station(),
             Self::Realtek(device) => device.adopts_station(),
             Self::UsbVendor(device) => device.adopts_station(),
             _ => false,
@@ -515,6 +530,7 @@ impl Link for Adapter {
     }
     fn adopt_station(&mut self, mac: Mac) -> bool {
         match self {
+            Self::Pch(device) => device.adopt_station(mac),
             Self::Realtek(device) => device.adopt_station(mac),
             Self::UsbVendor(device) => device.adopt_station(mac),
             // The phone takes no address but its own, as its driver says.
@@ -2715,6 +2731,7 @@ pub unsafe fn probe_observed(
                 })
             } else if sdhci::matches(&function) {
                 let minimum = minimum_for_function!().clone();
+                let sd_class = function.class;
                 let attached = match sdhci::attach(function, handoff, dma, minimum.clone()) {
                     Ok(attached) => attached,
                     Err(failure) => {
@@ -2731,6 +2748,12 @@ pub unsafe fn probe_observed(
                     }
                     for slot in attached.failed_slots {
                         devices.owners.push(Box::new(slot));
+                    }
+                    // Said once: an eMMC built into an Intel chipset reads
+                    // as an empty slot, so its disk went missing with no
+                    // line at all (a Pixelbook Go, 8086:9d2b).
+                    if attached.cards.is_empty() && attached.failures.is_empty() {
+                        devices.unsupported.push((address, sd_class, EMPTY_SD_SLOT));
                     }
                     devices.sd_hosts.extend(attached.hosts);
                     devices.device_failures.extend(
