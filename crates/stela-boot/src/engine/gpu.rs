@@ -2034,8 +2034,9 @@ fn claim(
     if reset {
         // It ended the firmware's picture too, also on a GPU whose driver
         // would have reset it at its probe: a function-local reset comes
-        // first wherever the GPU has one, but on Intel's integrated GPU,
-        // which its driver takes as firmware left it (`Takeover::Driver`).
+        // first wherever the GPU has one, but on Intel's integrated GPU and
+        // AMD's Picasso, which their drivers take as firmware left them
+        // (`Takeover::Driver`).
         screen.end(None);
     }
     match ready.reset() {
@@ -2045,9 +2046,7 @@ fn claim(
         Some(gpu::cold::Reset::Driver) if takeover == gpu::cold::Takeover::Driver => {
             output::arguments(format_args!(
                 "GPU {address}: not reset by the claim{}, left in D0 as the firmware left it: \
-                 {} takes Intel's integrated GPU from the firmware at its probe and resets its \
-                 engines itself, as on Linux, where a reset of the claim's leaves its registers \
-                 reading 0xFFFFFFFF; bus mastering stays off until then; kept {sizes}\n",
+                 {} takes {}; bus mastering stays off until then; kept {sizes}\n",
                 match offers {
                     Some(stela_drivers::bus::pci::ResetMethod::FunctionLevel) => {
                         " though it offers a Function Level Reset"
@@ -2058,6 +2057,14 @@ fn claim(
                     None => "",
                 },
                 offered(stack, adapter).join(" or "),
+                if stack.vendor == gpu::Vendor::Amd {
+                    "Picasso's GPU from the firmware at its probe, as on Linux, where after a \
+                     reset of the claim's its security processor (PSP) loads no firmware"
+                } else {
+                    "Intel's integrated GPU from the firmware at its probe and resets its \
+                     engines itself, as on Linux, where a reset of the claim's leaves its \
+                     registers reading 0xFFFFFFFF"
+                },
             ))
         }
         Some(gpu::cold::Reset::Driver) => output::arguments(format_args!(
