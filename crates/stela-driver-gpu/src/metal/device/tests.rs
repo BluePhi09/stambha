@@ -4084,6 +4084,68 @@ fn a_device_on_a_share_refuses_what_the_share_would_not_hold() {
         .unwrap();
 }
 
+/// Guest RAM the device imports is the guest's own pages and takes none of
+/// the share, before and after a buffer takes it: IOSurfaces and no-copy
+/// buffers of twice the share leave its whole room, where they were counted
+/// as the driver's and WindowServer's next texture was refused. Its notes
+/// name them, and once freed they are not subtracted from anything else.
+#[test]
+fn guest_ram_a_device_imports_takes_none_of_the_share() {
+    use super::share::ShareState;
+    fn state() -> Option<ShareState> {
+        Some(ShareState {
+            held: 400 << 20,
+            limit: 1024 << 20,
+        })
+    }
+    let mut device = device_on(MockBackend::new());
+    device.share_memory(state);
+    let import = |device: &mut TestDevice, index: u64| {
+        let ranges = [stela_contracts::gate::MemoryRange {
+            address: 0x1_0000_0000 + index * (256 << 20),
+            bytes: 256 << 20,
+        }];
+        let token = core::num::NonZeroU64::new(index + 1).unwrap();
+        device.import_memory(&ranges, token).unwrap()
+    };
+    // The device opens with memory of its own, before anything is imported.
+    let private = options(StorageMode::Private);
+    let mut own = alloc::vec![device.new_buffer(64 << 20, private).unwrap()];
+    let shared = options(StorageMode::Shared);
+    let mut imported = Vec::new();
+    for index in 0..8 {
+        let memory = import(&mut device, index);
+        imported.push(
+            device
+                .new_imported_buffer(memory, 256 << 20, shared)
+                .unwrap(),
+        );
+    }
+    assert_eq!(device.current_allocated_size(), 2112 << 20);
+    // The share's whole room, as with nothing imported: seven 64M buffers.
+    own.extend((0..6).map(|_| device.new_buffer(64 << 20, private).unwrap()));
+    assert_eq!(
+        device.new_buffer(64 << 20, private).err(),
+        Some(Error::OutOfMemory)
+    );
+    let note = device.take_memory_note().unwrap();
+    assert!(
+        note.ends_with("Linux holds 400M of 1024M beside 2048M of macOS's own memory imported"),
+        "{note}"
+    );
+    // Freeing imports makes no room; freeing the device's own does.
+    for buffer in imported {
+        device.destroy_buffer(buffer).unwrap();
+    }
+    assert_eq!(device.current_allocated_size(), 448 << 20);
+    assert_eq!(
+        device.new_buffer(64 << 20, private).err(),
+        Some(Error::OutOfMemory)
+    );
+    device.destroy_buffer(own.pop().unwrap()).unwrap();
+    device.new_buffer(64 << 20, private).unwrap();
+}
+
 /// A device on a share that would refuse an allocation while released
 /// memory waits for the GPU's work in flight waits for that work, retires
 /// it and makes the allocation, with a note of its own, where it refused
