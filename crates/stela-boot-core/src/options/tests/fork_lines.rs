@@ -99,7 +99,7 @@ fn on(option: &str) -> bool {
     value(option) == "on"
 }
 
-fn forks() -> [Fork; 25] {
+fn forks() -> [Fork; 26] {
     [
         Fork {
             valid: &["--acpi-hardware"],
