@@ -25,7 +25,9 @@ pub const NAMED_EVENTS: u32 = 16;
 /// (GUID, id, reserved or second id letter, instances, flags); `None` for
 /// any other maker's WMI device.
 pub fn event_notification(wdg: &[u8]) -> Option<u8> {
-    wdg.chunks_exact(20)
+    wdg.as_chunks::<20>()
+        .0
+        .iter()
         .find(|block| block[..16] == EVENT_GUID && block[19] & EVENT != 0)
         .map(|block| block[16])
 }
@@ -34,8 +36,10 @@ pub fn event_notification(wdg: &[u8]) -> Option<u8> {
 /// length in words after it, the type and the codes (Linux `dell_wmi_notify`).
 pub fn event_line(event: &[u8]) -> String {
     let mut words = event
-        .chunks_exact(2)
-        .map(|word| u16::from_le_bytes([word[0], word[1]]));
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|word| u16::from_le_bytes(*word));
     let length = words.next().unwrap_or(0);
     let mut line = format!("HOST DELL WMI event length={length} type and codes:");
     for word in words.take(usize::from(length.min(8))) {
