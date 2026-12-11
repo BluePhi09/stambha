@@ -256,7 +256,7 @@ fn the_tlbi_keep_is_off_unless_asked_for_and_its_check_needs_it() {
 #[test]
 fn a_gpu_link_keeps_the_firmwares_aspm_unless_gpu_aspm_turns_it_off() {
     let plain = System::parse("--system").unwrap();
-    assert_eq!(plain.gpu_aspm(), GpuAspm::Firmware);
+    assert_eq!(plain.gpu_aspm(None), GpuAspm::Firmware);
     assert_eq!(plain.gpu_aspm, None);
     assert_eq!(plain.to_string(), "--system");
     for (text, aspm) in [
@@ -265,7 +265,9 @@ fn a_gpu_link_keeps_the_firmwares_aspm_unless_gpu_aspm_turns_it_off() {
         ("--system --acpi-hardware --gpu-aspm off", GpuAspm::Off),
     ] {
         let options = System::parse(text).unwrap();
-        assert_eq!(options.gpu_aspm(), aspm);
+        assert_eq!(options.gpu_aspm(None), aspm);
+        // The line wins on a PC whose links go without it by default.
+        assert_eq!(options.gpu_aspm(Some("a PC")), aspm);
         assert_eq!(options.to_string(), text);
     }
     for (text, error) in [
@@ -277,6 +279,23 @@ fn a_gpu_link_keeps_the_firmwares_aspm_unless_gpu_aspm_turns_it_off() {
         ),
     ] {
         assert_eq!(System::parse(text).err(), Some(error), "{text}");
+    }
+}
+
+#[test]
+fn a_yoga_slim_7_pro_16ach6_turns_its_gpu_links_aspm_off_unasked() {
+    // The table walk keeps each string's NUL.
+    let yoga = GpuAspm::off_by_default(b"LENOVO\0", b"82QQ\0");
+    assert_eq!(yoga, Some("Lenovo Yoga Slim 7 Pro 16ACH6"));
+    let plain = System::parse("--system").unwrap();
+    assert_eq!(plain.gpu_aspm(yoga), GpuAspm::Off);
+    for (vendor, product) in [
+        (&b"LENOVO\0"[..], &b"82QR\0"[..]),
+        (b"LENOVO\0", b"82QQ1\0"),
+        (b"ASUSTeK COMPUTER INC.\0", b"82QQ\0"),
+        (b"LENOVO\0", b"\0"),
+    ] {
+        assert_eq!(GpuAspm::off_by_default(vendor, product), None);
     }
 }
 

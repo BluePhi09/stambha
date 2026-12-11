@@ -366,9 +366,10 @@ impl AsusMode {
 /// (`--gpu-aspm off|firmware`): `off` turns ASPM L0s and L1 and every L1 PM
 /// Substate off at both ends of the link at the GPU's claim, as Linux's
 /// `pcie_aspm.policy=performance` does, a test for GPUs that drop off the
-/// bus while the firmware left L1 on. A hand-written opt-in setup never
+/// bus while the firmware left L1 on. A hand-written option setup never
 /// writes, so the options revision stays 13; without it the link keeps
-/// what the firmware set.
+/// what the firmware set, except on the PCs [`GpuAspm::off_by_default`]
+/// names, where `firmware` keeps it.
 pub const GPU_ASPM: &str = "--gpu-aspm";
 
 /// Keeps a GPU without multisampled storage images (Intel's, under ANV)
@@ -410,6 +411,26 @@ pub enum GpuAspm {
 }
 
 impl GpuAspm {
+    /// The PCs whose GPU drops off the bus with its link's L1 on, by the
+    /// SMBIOS system vendor and product name, and what they are called.
+    ///
+    /// LENOVO 82QQ (stambha issue #120, Ryzen 7 5800H and RTX 3050 Mobile):
+    /// three boots with L1 on lost the GPU after 7 to 17 minutes; the two
+    /// with it off ran 15 and 10 minutes, to a restart macOS asked for.
+    const OFF: [(&'static [u8], &'static [u8], &'static str); 1] =
+        [(b"LENOVO", b"82QQ", "Lenovo Yoga Slim 7 Pro 16ACH6")];
+
+    /// The name of the PC with this SMBIOS system `vendor` and `product`
+    /// when its GPU links go without power management unasked.
+    pub fn off_by_default(vendor: &[u8], product: &[u8]) -> Option<&'static str> {
+        use crate::host_identity::smbios_text;
+        let (vendor, product) = (smbios_text(vendor)?, smbios_text(product)?);
+        Self::OFF
+            .iter()
+            .find(|pc| pc.0 == vendor && pc.1 == product)
+            .map(|pc| pc.2)
+    }
+
     const NAMES: [(&'static str, Self); 2] = [("firmware", Self::Firmware), ("off", Self::Off)];
 
     pub fn parse(value: &str) -> Result<Self, Error> {
@@ -1350,10 +1371,13 @@ impl System {
         self.refill_cap
     }
 
-    /// The GPU links' power management: `--gpu-aspm`, else
-    /// [`GpuAspm::Firmware`].
-    pub fn gpu_aspm(&self) -> GpuAspm {
-        self.gpu_aspm.unwrap_or_default()
+    /// The GPU links' power management: `--gpu-aspm`, else off on a PC
+    /// [`GpuAspm::off_by_default`] named, else [`GpuAspm::Firmware`].
+    pub fn gpu_aspm(&self, off_by_default: Option<&str>) -> GpuAspm {
+        self.gpu_aspm.unwrap_or(match off_by_default {
+            Some(_) => GpuAspm::Off,
+            None => GpuAspm::Firmware,
+        })
     }
 
     /// Whether the translation pack is preloaded in the background: only

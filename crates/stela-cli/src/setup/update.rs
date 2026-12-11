@@ -229,6 +229,9 @@ pub(super) fn update_stela(
                 text,
                 "  Stambha        {current} is on the stick; this finishes its update"
             )?;
+            super::record::settings(&record)?
+                .added
+                .describe(&mut text)?;
             if dry_run {
                 text.push_str("Dry run: nothing was changed.\n");
                 return Ok(text);
@@ -294,6 +297,9 @@ pub(super) fn update_stela(
     } else {
         writeln!(text, "  Stambha        {previous} -> {current}")?;
     }
+    super::record::settings(&record)?
+        .added
+        .describe(&mut text)?;
     if let Some(source) = &source {
         writeln!(
             text,
