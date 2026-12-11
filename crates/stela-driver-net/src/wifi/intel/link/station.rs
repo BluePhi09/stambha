@@ -1784,6 +1784,36 @@ impl<Q: BootIo, B: BiosIo> Wifi<Q, B> {
         Ok(identity)
     }
 
+    /// `iwl_mvm_mld_vif_cfg_changed_station` once the association is over: the
+    /// MAC is no longer associated and the smart FIFO is off, both before the
+    /// AP's station goes. Firmware 77 of an AX201 asserts (0x20002b00) at the
+    /// next power command of a MAC left associated without its station.
+    fn disassociation(&self, queue: &mut Queue<Q, B>) -> Vec<(command::Id, Vec<u8>)> {
+        let Some(context) = &self.client.context else {
+            return Vec::new();
+        };
+        let firmware = queue.firmware();
+        let negotiated = context.negotiated();
+        let mac = MacState {
+            address: self.address,
+            he: negotiated.he.is_some(),
+            eht: negotiated.eht.is_some(),
+            aid: None,
+            high_priority: false,
+            emlsr: None,
+            protected_twt: protected_twt(firmware, context),
+        };
+        let version = version_of(firmware, commands::MAC_CONFIG);
+        let mut steps = alloc::vec![(commands::MAC_CONFIG, commands::mac_config(version, mac))];
+        if !firmware.supports_api(SMART_FIFO_OFFLOAD) {
+            steps.push((
+                commands::SMART_FIFO,
+                crate::wifi::intel::radio::smart_fifo_off(),
+            ));
+        }
+        steps
+    }
+
     /// The chain's way down, once its last commands finished.
     #[expect(
         clippy::result_large_err,
@@ -1861,7 +1891,10 @@ impl<Q: BootIo, B: BiosIo> Wifi<Q, B> {
             self.run_steps(queue)?;
             return Ok(false);
         }
-        queue.begin_remove_station().map_err(Error::Queue)?;
+        let disassociation = self.disassociation(queue);
+        queue
+            .begin_remove_station(disassociation)
+            .map_err(Error::Queue)?;
         Ok(true)
     }
 

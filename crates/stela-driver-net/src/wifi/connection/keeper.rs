@@ -665,6 +665,8 @@ pub struct Keeper<R: Radio> {
     first_cause: Option<String>,
     /// When the next recovery attempt may start.
     recover_at: u64,
+    /// The handshake's frames, for the notice of one that times out.
+    eapol_seen: EapolSeen,
     /// wpa_supplicant's `last_michael_mic_error`.
     michael_failed: Option<u64>,
     /// The last scan missed the network, so the next asks for it by name.
@@ -696,6 +698,17 @@ pub struct Keeper<R: Radio> {
     /// The running scan listens for the chosen BSS's beacon
     /// ([`Keeper::choose`]).
     confirming: bool,
+}
+
+/// A handshake's EAPOL frames, which tell a silent AP or a deaf radio from a
+/// wrong password.
+#[derive(Default)]
+struct EapolSeen {
+    /// Frames that came before the association was configured.
+    early: u32,
+    heard: u32,
+    answered: u32,
+    refused: Option<supplicant::Error>,
 }
 
 /// A network the keeper may join and its PMK.
@@ -793,6 +806,7 @@ impl<R: Radio> Keeper<R> {
             recovery_failures: 0,
             first_cause: None,
             recover_at: 0,
+            eapol_seen: EapolSeen::default(),
             michael_failed: None,
             directed: false,
             slowest: None,
@@ -1353,7 +1367,16 @@ impl<R: Radio> Keeper<R> {
                 self.note_join(crate::Join::WrongPassword {
                     ssid: self.network.ssid.clone(),
                 });
-                self.failed(now, format!("{}: {message}", R::NAME));
+                let seen = core::mem::take(&mut self.eapol_seen);
+                let message = format!(
+                    "{}: {message} (EAPOL heard={} answered={} early={} refused={:?})",
+                    R::NAME,
+                    seen.heard,
+                    seen.answered,
+                    seen.early,
+                    seen.refused,
+                );
+                self.failed(now, message);
             }
             State::Leaving { at } => match stage {
                 Stage::NeedsDrain => {
@@ -2189,6 +2212,10 @@ impl<R: Radio> Keeper<R> {
             None => Ok(supplicant),
         }) {
             Ok(supplicant) => {
+                self.eapol_seen = EapolSeen {
+                    early: self.eapol_seen.early,
+                    ..EapolSeen::default()
+                };
                 self.state = State::Handshake {
                     supplicant: Box::new(supplicant),
                     bssid: candidate.bssid,
@@ -2224,12 +2251,17 @@ impl<R: Radio> Keeper<R> {
                 ptk,
                 ..
             } => (supplicant, *bssid, Some(*ptk)),
-            _ => return,
+            _ => {
+                self.eapol_seen.early = self.eapol_seen.early.saturating_add(1);
+                return;
+            }
         };
+        self.eapol_seen.heard = self.eapol_seen.heard.saturating_add(1);
         let step = match supplicant.receive(&ethernet[14..], &mut || nonce) {
             Ok(step) => step,
             // wpa_supplicant drops a frame that does not verify.
             Err(error) => {
+                self.eapol_seen.refused = Some(error);
                 if let (crate::wifi::supplicant::Error::Mic, State::Handshake { mic_failed, .. }) =
                     (error, &mut self.state)
                 {
@@ -2238,6 +2270,8 @@ impl<R: Radio> Keeper<R> {
                 return;
             }
         };
+        let answers = u32::from(step.reply.is_some());
+        self.eapol_seen.answered = self.eapol_seen.answered.saturating_add(answers);
         if let Err(message) = self.apply(step, bssid, ptk) {
             self.failed(now, message);
         }
