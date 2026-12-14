@@ -17,11 +17,13 @@
 //!   its new translator takes that spare. Repeating an already-installed
 //!   update replenishes a consumed spare without replacing EFI or boot
 //!   configuration.
-//! - macOS: an installed macOS updates itself: Software Update stages the
-//!   new system on the container's Update volume and sets `boot-command
-//!   upgrade`, which `stela.efi` boots from that volume as iBEC would
-//!   (`stela_loader::upgrade`), and every later boot builds from the
-//!   Preboot volume's new objects. `update os` brings the setup's Install
+//! - macOS: an installed macOS cannot update itself yet. Setup installs it
+//!   as a development board (`J473DEV`), for which Apple's update server
+//!   lists nothing, so Software Update offers no update (asked 2026-12-15:
+//!   27.3 for `J473AP`, no asset for `J473DEV`). `stela.efi` can boot the
+//!   ramdisk of an update staged some other way (`stela_loader::upgrade`),
+//!   but the steps before and after that boot are not complete.
+//!   `update os` brings the setup's Install
 //!   macOS to a new build: the build's install medium and each
 //!   machine's restore bundles, so the USB needs room for both while it runs.
 //!
