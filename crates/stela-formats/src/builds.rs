@@ -159,7 +159,10 @@ pub fn find_in<'t>(table: &'t [Build], build: &str) -> Result<&'t Build, Unsuppo
 /// The protocol values `build` uses: its own when they are recovered, tested
 /// or not, or the nearest such build's, as [`find_in`] chooses it.
 pub fn find(build: &str) -> Result<&'static Build, Unsupported> {
-    find_in(RECOVERED, build)
+    find_in(RECOVERED, build).map_err(|error| Unsupported {
+        tested: SUPPORTED.iter().map(|entry| entry.build).collect(),
+        ..error
+    })
 }
 
 /// A build of a macOS version the table does not hold.
@@ -208,7 +211,7 @@ mod tests {
     }
 
     #[test]
-    fn every_macos_27_build_is_admitted_with_the_nearest_tested_values() {
+    fn every_macos_27_build_is_admitted_with_the_nearest_recovered_values() {
         // Older than every tested build: the oldest tested one.
         assert_eq!(find("26A5").unwrap().build, "26A434");
         assert_eq!(find("26A400").unwrap().build, "26A434");
@@ -217,9 +220,10 @@ mod tests {
         assert_eq!(find("26B50").unwrap().build, "26A434");
         assert_eq!(find("26B5040a").unwrap().build, "26B123");
         assert_eq!(find("26B123a").unwrap().build, "26B123");
-        // Newer than every tested build: the newest.
+        // Newer than every tested build: the newest at or below it whose
+        // values are recovered.
         assert_eq!(find("26C55").unwrap().build, "26B123");
-        assert_eq!(find("26E1000").unwrap().build, "26B123");
+        assert_eq!(find("26E1000").unwrap().build, "26C62");
     }
 
     #[test]
