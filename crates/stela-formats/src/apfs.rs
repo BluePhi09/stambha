@@ -21,6 +21,7 @@ use stela_contracts::bytes::{get_array, get_le16, get_le32, get_le64};
 pub mod btree;
 pub mod container;
 pub mod decmpfs;
+pub mod kept;
 pub mod object;
 pub mod volume;
 
@@ -147,6 +148,18 @@ pub fn typed_partitions<R: ReadAt>(
     source: &mut R,
     type_guid: gpt::Guid,
 ) -> Result<Option<Vec<(u64, gpt::Guid)>>> {
+    Ok(partition_table(source)?.map(|(sector, table)| {
+        table
+            .partitions
+            .iter()
+            .filter(|partition| partition.type_guid == type_guid)
+            .map(|partition| (partition.first_lba * sector, partition.unique_guid))
+            .collect()
+    }))
+}
+
+/// `source`'s GUID partition table and the block size it was found at.
+fn partition_table<R: ReadAt>(source: &mut R) -> Result<Option<(u64, gpt::Table)>> {
     let io = |error: R::Error| ApfsError::Io(format!("{error:?}"));
     for sector in SECTOR_SIZES {
         let disk = gpt::Disk {
@@ -167,14 +180,7 @@ pub fn typed_partitions<R: ReadAt>(
             .map_err(io)?;
         let table = gpt::parse_entries(&info, &entries)
             .map_err(|_| ApfsError::Malformed("GUID partition table entries"))?;
-        return Ok(Some(
-            table
-                .partitions
-                .iter()
-                .filter(|partition| partition.type_guid == type_guid)
-                .map(|partition| (partition.first_lba * sector, partition.unique_guid))
-                .collect(),
-        ));
+        return Ok(Some((sector, table)));
     }
     Ok(None)
 }
