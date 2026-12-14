@@ -25,8 +25,18 @@ pub struct Build {
     pub rtkit_version: u64,
 }
 
-/// Every supported build, newest first.
-pub const SUPPORTED: &[Build] = &[
+/// Every build whose protocol values are recovered, newest first. The first
+/// [`UNTESTED`] of them have not run on Stela: their values come from their
+/// kernelcache alone.
+const RECOVERED: &[Build] = &[
+    Build {
+        build: "26C62",
+        version: "27.3",
+        // The same global, at the 26C62 kernelcache's file offset 0x5c8a588.
+        // RTBuddy's version checks are 26B123's.
+        dcp_link_version: 214,
+        rtkit_version: 12,
+    },
     Build {
         build: "26B123",
         version: "27.2",
@@ -43,6 +53,12 @@ pub const SUPPORTED: &[Build] = &[
         rtkit_version: 12,
     },
 ];
+
+/// How many of [`RECOVERED`] have not run on Stela.
+const UNTESTED: usize = 1;
+
+/// Every tested build, newest first.
+pub const SUPPORTED: &[Build] = RECOVERED.split_at(UNTESTED).1;
 
 /// The native firmware build setup selects when none is named:
 /// the newest entry admitted by [`SUPPORTED`].
@@ -88,6 +104,17 @@ pub fn build_major(build: &str) -> Option<u32> {
     }
 }
 
+/// Whether an update in place may take an installed `from` to `to`: a newer
+/// build of the same macOS major version. An older system cannot read what a
+/// newer one left in the user's Data volume, so going back is refused, and so
+/// is a build whose order is not known.
+pub fn updates(from: &str, to: &str) -> bool {
+    let (Some(old), Some(new)) = (order(from), order(to)) else {
+        return false;
+    };
+    build_major(from) == build_major(to) && new > old
+}
+
 /// `build` is one of the tested builds of [`SUPPORTED`].
 pub fn tested(build: &str) -> bool {
     SUPPORTED.iter().any(|entry| entry.build == build)
@@ -129,9 +156,10 @@ pub fn find_in<'t>(table: &'t [Build], build: &str) -> Result<&'t Build, Unsuppo
         .ok_or_else(unsupported)
 }
 
-/// `build`'s entry of [`SUPPORTED`], as [`find_in`] chooses it.
+/// The protocol values `build` uses: its own when they are recovered, tested
+/// or not, or the nearest such build's, as [`find_in`] chooses it.
 pub fn find(build: &str) -> Result<&'static Build, Unsupported> {
-    find_in(SUPPORTED, build)
+    find_in(RECOVERED, build)
 }
 
 /// A build of a macOS version the table does not hold.
@@ -215,5 +243,31 @@ mod tests {
             "macOS build 27A100 is not supported (macOS 28); Stambha supports macOS 27 \
              (tested: 26B123, 26A434)"
         );
+    }
+
+    #[test]
+    fn an_update_goes_only_to_a_newer_build_of_the_same_macos() {
+        assert!(updates("26B123", "26B131"));
+        assert!(updates("26B131", "26C62"));
+        assert!(updates("26A434", "26C62"));
+        assert!(!updates("26C62", "26B123"));
+        assert!(!updates("26B123", "26B123"));
+        assert!(!updates("26B123", "27A1"));
+        assert!(!updates("25G83", "26B123"));
+        assert!(!updates("26B123", "latest"));
+        assert!(!updates("", "26C62"));
+    }
+
+    #[test]
+    fn a_recovered_build_has_its_own_values_without_counting_as_tested() {
+        let build = find("26C62").unwrap();
+        assert_eq!((build.version, build.dcp_link_version), ("27.3", 214));
+        assert!(!tested("26C62"));
+        assert!(SUPPORTED.iter().all(|entry| entry.build != "26C62"));
+        // The build setup installs stays the newest tested one.
+        assert_eq!(DEFAULT.build, "26B123");
+        // Builds between the two keep the older interface, later ones the newer.
+        assert_eq!(find("26B131").unwrap().dcp_link_version, 213);
+        assert_eq!(find("26C70").unwrap().dcp_link_version, 214);
     }
 }

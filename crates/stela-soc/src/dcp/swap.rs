@@ -92,6 +92,12 @@ pub const SECONDARY: usize = 6;
 pub const RECORD_BYTES: usize = 0x6e0;
 /// `swap_submit_dcp`'s input size.
 pub const SUBMIT_BYTES: usize = 0x1d30;
+/// What 26C62 (link version 214) added to the end of its `IOMFBSwapRec`,
+/// 0x830 bytes: `swap_submit_dcp` (0x1e80 bytes there) copies that much and
+/// packs every later argument 0x150 bytes further on. The fields read here
+/// keep their offsets: in the 1330 functions of the same shape in both
+/// kexts no access moved by 0x150.
+pub const RECORD_GROWTH_214: usize = 0x150;
 
 /// Input offsets of the packed arguments.
 pub const SURFACES: usize = RECORD_BYTES;
@@ -491,13 +497,19 @@ impl Submission {
     /// record, a secondary surface, enable bits outside layers 0..3 and
     /// `DCP_REMOVE_LAYERS`.
     pub fn parse(input: &[u8]) -> Result<Self> {
-        if input.len() != SUBMIT_BYTES {
-            return Err(refuse!("DCP swap_submit_dcp input is not 0x1d30 bytes"));
-        }
-        if input[RECORD_NULL] != 0 {
+        // How far the arguments after the record moved on this interface.
+        let grown = match input.len().checked_sub(SUBMIT_BYTES) {
+            Some(grown @ (0 | RECORD_GROWTH_214)) => grown,
+            _ => {
+                return Err(refuse!(
+                    "DCP swap_submit_dcp input is neither 0x1d30 nor 0x1e80 bytes"
+                ));
+            }
+        };
+        if input[grown + RECORD_NULL] != 0 {
             return Err(refuse!("DCP swap_submit_dcp carries no IOMFBSwapRec"));
         }
-        if input[SECONDARY_NULL..SECONDARY_NULL + SECONDARY].contains(&0) {
+        if input[grown + SECONDARY_NULL..][..SECONDARY].contains(&0) {
             return Err(refuse!(
                 "DCP swap carries a secondary surface, which the model does not compose"
             ));
@@ -510,11 +522,11 @@ impl Submission {
         }
         let mut layers = [None; LAYERS];
         for (index, slot) in layers.iter_mut().enumerate() {
-            if input[SURFACE_NULL + index] != 0 {
+            if input[grown + SURFACE_NULL + index] != 0 {
                 continue;
             }
-            let dva = u64_at(input, DVAS + index * 8);
-            let at = SURFACES + index * SURFACE_BYTES;
+            let dva = u64_at(input, grown + DVAS + index * 8);
+            let at = grown + SURFACES + index * SURFACE_BYTES;
             *slot = Some(Layer {
                 record: Record::parse(&input[at..at + SURFACE_BYTES])?,
                 dva,
@@ -638,6 +650,32 @@ pub mod tests {
         let mut cleared = input.clone();
         cleared[SURFACE_NULL + 1] = 1;
         assert_eq!(Submission::parse(&cleared).unwrap().fenced(), 0);
+    }
+
+    #[test]
+    fn a_submit_with_the_longer_record_reads_the_same_swap() {
+        let short = submission(7, &[(0, 4, 2, 0x8000), (2, 8, 4, 0x9000)]);
+        let mut long = short.clone();
+        long.splice(
+            RECORD_BYTES..RECORD_BYTES,
+            core::iter::repeat_n(0xff, RECORD_GROWTH_214),
+        );
+        assert_eq!(
+            super::super::abi::interface(214)
+                .unwrap()
+                .method(b"A457")
+                .unwrap()
+                .input as usize,
+            long.len()
+        );
+        assert_eq!(
+            Submission::parse(&long).unwrap(),
+            Submission::parse(&short).unwrap()
+        );
+        // Any other length is no known interface's.
+        long.pop();
+        assert!(Submission::parse(&long).is_err());
+        assert!(Submission::parse(&short[1..]).is_err());
     }
 
     #[test]
