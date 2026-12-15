@@ -61,10 +61,35 @@ pub fn rtl8852ce(function: &crate::bus::pci::Identity) -> bool {
         && crate::net::wifi::realtek::identity::RTL8852C_DEVICES.contains(&function.device)
 }
 
+/// Whether `function` is an RTL8852BE: a Wi-Fi function of
+/// `rtw89_8852be_id_table` (`rtw8852be.c`: 10ec:b852 and 10ec:b85b, the
+/// devices of `chip::RTL8852B`), which the scan brings up with rtw89 as an
+/// RTL8852CE is (`native::Kind::Rtw89Wifi`), experimental: none has run
+/// here. The RTL8852BT (10ec:b520) and RTL8851BE (10ec:b851) are other
+/// chips.
+pub fn rtl8852be(function: &crate::bus::pci::Identity) -> bool {
+    function.vendor == 0x10ec
+        && function.class[..2] == [2, 0x80]
+        && crate::net::wifi::realtek::chip::RTL8852B
+            .devices
+            .contains(&function.device)
+}
+
+/// The rtw89 chip `function` is, for the boot log's words: an RTL8852BE
+/// ([`rtl8852be`]) or else the RTL8852CE.
+fn rtw89_variant(function: &crate::bus::pci::Identity) -> net::wifi::realtek::ax::Variant {
+    if rtl8852be(function) {
+        net::wifi::realtek::ax::Variant::Rtl8852B
+    } else {
+        net::wifi::realtek::ax::Variant::Rtl8852C
+    }
+}
+
 /// Whether the scan can start a Wi-Fi station on `function` today, given a
 /// `--wifi` network. Each claim goes through the mount's cold preparation
 /// and so may set Bus Master once its chip is proven quiescent:
-/// - an RTL8852CE ([`rtl8852ce`]), quiesced through its own registers;
+/// - an RTL8852CE ([`rtl8852ce`]), or an RTL8852BE ([`rtl8852be`],
+///   experimental), quiesced through its own registers;
 /// - an Intel radio `iwl_pci_probe` identifies (with `native-acpi`, which
 ///   its platform configuration needs), an MT7921, MT7922 or MT7925, or an
 ///   RTL8822CE or RTL8821CE, each quiesced by a reset (`native::wifi_claim`, experimental: no such chip
@@ -94,7 +119,7 @@ pub fn wifi_starts(function: &crate::bus::pci::Identity) -> bool {
             || crate::net::wifi::realtek::chip::RTL8821C
                 .devices
                 .contains(&function.device));
-    rtl8852ce(function) || (wireless && (intel || mt792x || rtw88))
+    rtl8852ce(function) || rtl8852be(function) || (wireless && (intel || mt792x || rtw88))
 }
 
 /// A controller refusal keeps its original typed details for boot diagnostics.
@@ -131,6 +156,9 @@ pub enum Error {
     /// An RTL8852CE whose Bus Master could not be cleared again after its
     /// attach failed, and why.
     Rtw89BusMaster(Box<Error>),
+    /// An RTL8852BE's failure: the RTL8852CE's error it holds, which the
+    /// boot log words for the RTL8852BE ([`rtl8852be`]).
+    Rtl8852be(Box<Error>),
     /// An Intel, MT7925 or RTL8822CE Wi-Fi function its claim kept sealed,
     /// with Bus Master off, because no reset proved it quiescent
     /// (`native::wifi_claim`).
@@ -174,6 +202,13 @@ impl fmt::Display for Error {
             Self::Rtw89Wifi(error) => write!(f, "rtw89: {error}"),
             Self::Rtw89Station(error) => write!(f, "rtw89: {error}"),
             Self::Rtw89BusMaster(error) => write!(f, "rtw89: {RTW89_BUS_MASTER}: {error}"),
+            Self::Rtl8852be(error) => match &**error {
+                Self::Rtw89Wifi(_) | Self::Rtw89Station(_) | Self::Rtw89BusMaster(_) => {
+                    f.write_str("rtw89: ")?;
+                    rtl8852be_words(error, f)
+                }
+                error => error.fmt(f),
+            },
             Self::WifiClaim(chip, error) => write!(f, "Wi-Fi claim: {}: {error}", chip.name()),
             Self::WifiBusMaster(error, cleared) => {
                 write!(
@@ -887,6 +922,7 @@ pub fn plan(
     if let Some(kind) = native::Kind::of_identity(function) {
         return Cow::Borrowed(match kind {
             native::Kind::MediatekWifi => native::mediatek_wifi_driver(function),
+            native::Kind::Rtw89Wifi => native::rtw89_wifi_driver(function),
             kind => kind.driver(),
         });
     }
@@ -1267,6 +1303,42 @@ const RTW89_WAS_ON: &str =
 /// attach failed.
 const RTW89_BUS_MASTER: &str = "RTL8852CE: Bus Master could not be cleared after the failure";
 
+/// [`RTW89_WAS_ON`] of an RTL8852BE.
+const RTL8852BE_WAS_ON: &str =
+    "RTL8852BE: its MAC was left powered on; Stambha powered it off before taking the device over";
+
+/// [`RTW89_BUS_MASTER`] of an RTL8852BE.
+const RTL8852BE_BUS_MASTER: &str = "RTL8852BE: Bus Master could not be cleared after the failure";
+
+/// An RTL8852BE's failure ([`Error::Rtl8852be`]) without its driver's
+/// name: the rtw89 errors in the RTL8852BE's words, any other as it is.
+fn rtl8852be_words(error: &Error, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    use net::wifi::realtek::ax::Variant;
+    match error {
+        Error::Rtw89Wifi(error) => write!(f, "{}", error.named(Variant::Rtl8852B)),
+        Error::Rtw89Station(error) => write!(f, "{}", error.named(Variant::Rtl8852B)),
+        Error::Rtw89BusMaster(error) => write!(f, "{RTL8852BE_BUS_MASTER}: {error}"),
+        error => write!(f, "{}", plain(error)),
+    }
+}
+
+/// `error` as `variant`'s chip's: an RTL8852BE's is wrapped so the boot log
+/// names it ([`Error::Rtl8852be`]); the RTL8852CE's stays as it is.
+fn rtw89_error(error: Error, variant: net::wifi::realtek::ax::Variant) -> Error {
+    match variant {
+        net::wifi::realtek::ax::Variant::Rtl8852B => Error::Rtl8852be(Box::new(error)),
+        net::wifi::realtek::ax::Variant::Rtl8852C => error,
+    }
+}
+
+/// [`RTW89_WAS_ON`] of `variant`'s chip.
+fn rtw89_was_on(variant: net::wifi::realtek::ax::Variant) -> &'static str {
+    match variant {
+        net::wifi::realtek::ax::Variant::Rtl8852B => RTL8852BE_WAS_ON,
+        net::wifi::realtek::ax::Variant::Rtl8852C => RTW89_WAS_ON,
+    }
+}
+
 /// Record an RTL8852CE whose station runs (M3 spec S16.2): it joins the
 /// links as a Wi-Fi adapter, its running firmware is reported, and its
 /// requester and domain stay kept.
@@ -1279,40 +1351,80 @@ fn wifi_quiesced(devices: &mut Devices, address: Address, quiesced: native::wifi
         .push((address, Warning::Text(alloc::format!("{quiesced}"))));
 }
 
-fn rtw89_started(devices: &mut Devices, address: Address, up: native::Rtw89Up) {
+fn rtw89_started(
+    devices: &mut Devices,
+    address: Address,
+    up: native::Rtw89Up,
+    variant: net::wifi::realtek::ax::Variant,
+) {
     let native::Rtw89Up {
         station,
         running,
         was_on,
         kept,
     } = up;
-    rtw89_reported(devices, address, was_on, &running);
+    rtw89_reported_as(devices, address, was_on, &running, variant);
     devices.nics.push(Adapter::Rtw89Wifi(Box::new(station)));
     devices.owners.push(kept);
 }
 
 /// The warnings of an RTL8852CE whose station runs: whether its MAC had
 /// been left on and was powered off first, then what its firmware runs.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the RTL8852CE's words, for its tests")
+)]
 fn rtw89_reported(
     devices: &mut Devices,
     address: Address,
     was_on: bool,
     running: &net::wifi::realtek::ax::Running,
 ) {
+    rtw89_reported_as(
+        devices,
+        address,
+        was_on,
+        running,
+        net::wifi::realtek::ax::Variant::Rtl8852C,
+    );
+}
+
+/// [`rtw89_reported`] of `variant`'s chip, which its lines name.
+fn rtw89_reported_as(
+    devices: &mut Devices,
+    address: Address,
+    was_on: bool,
+    running: &net::wifi::realtek::ax::Running,
+    variant: net::wifi::realtek::ax::Variant,
+) {
     if was_on {
         devices
             .warnings
-            .push((address, Warning::Message(RTW89_WAS_ON)));
+            .push((address, Warning::Message(rtw89_was_on(variant))));
     }
-    devices.warnings.push((address, rtw89_running(running)));
+    devices
+        .warnings
+        .push((address, rtw89_running_as(running, variant)));
 }
 
 /// What an RTL8852CE's firmware runs, as its warning says it: the chip's
 /// MAC address as the engine prints an adapter's (`masked::Mac`, its
 /// vendor half and last byte), and so any other in the text
 /// (`masked::mask_line`).
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the RTL8852CE's words, for its tests")
+)]
 fn rtw89_running(running: &net::wifi::realtek::ax::Running) -> Warning {
-    let text = alloc::format!("{running}");
+    rtw89_running_as(running, net::wifi::realtek::ax::Variant::Rtl8852C)
+}
+
+/// [`rtw89_running`] of `variant`'s chip, which it names.
+fn rtw89_running_as(
+    running: &net::wifi::realtek::ax::Running,
+    variant: net::wifi::realtek::ax::Variant,
+) -> Warning {
+    let text = alloc::format!("{}", running.named(variant));
     Warning::Text(stela_contracts::masked::mask_line(&text).into_owned())
 }
 
@@ -1320,17 +1432,39 @@ fn rtw89_running(running: &net::wifi::realtek::ax::Running) -> Warning {
 /// left on and was powered off, as on success, then the failure, then
 /// whether its Bus Master could not be cleared again. Whatever it claimed
 /// stays kept.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the RTL8852CE's words, for its tests")
+)]
 fn rtw89_failed(devices: &mut Devices, address: Address, down: native::Rtw89Down) {
+    rtw89_failed_as(
+        devices,
+        address,
+        down,
+        net::wifi::realtek::ax::Variant::Rtl8852C,
+    );
+}
+
+/// [`rtw89_failed`] of `variant`'s chip, which its lines name.
+fn rtw89_failed_as(
+    devices: &mut Devices,
+    address: Address,
+    down: native::Rtw89Down,
+    variant: net::wifi::realtek::ax::Variant,
+) {
     if down.was_on {
         devices
             .warnings
-            .push((address, Warning::Message(RTW89_WAS_ON)));
+            .push((address, Warning::Message(rtw89_was_on(variant))));
     }
-    devices.failures.push((address, down.error));
+    devices
+        .failures
+        .push((address, rtw89_error(down.error, variant)));
     if let Some(error) = down.bus_master {
+        let error = Error::Rtw89BusMaster(Box::new(error));
         devices
             .failures
-            .push((address, Error::Rtw89BusMaster(Box::new(error))));
+            .push((address, rtw89_error(error, variant)));
     }
     devices.owners.extend(down.kept);
 }
@@ -1484,6 +1618,7 @@ impl Devices {
             | Error::Rtw89Wifi(_)
             | Error::Rtw89Station(_)
             | Error::Rtw89BusMaster(_)
+            | Error::Rtl8852be(_)
             | Error::WifiClaim(..)
             | Error::WifiBusMaster(..) => "Wi-Fi",
             Error::IntelBluetooth(_) | Error::Bcm4377(_) => "Bluetooth",
@@ -1709,6 +1844,7 @@ fn plain(error: &Error) -> impl fmt::Display + '_ {
                 Error::Rtw89Wifi(error) => error.fmt(f),
                 Error::Rtw89Station(error) => error.fmt(f),
                 Error::Rtw89BusMaster(error) => write!(f, "{RTW89_BUS_MASTER}: {error}"),
+                Error::Rtl8852be(error) => rtl8852be_words(error, f),
                 error => error.fmt(f),
             }
         }
@@ -3331,10 +3467,11 @@ unsafe fn attach_native(
                     .push((address, function.class, NO_WIFI_NETWORK));
                 return;
             };
+            let variant = rtw89_variant(&function.identity());
             // SAFETY: as for tg3 below.
             match unsafe { rtw89_wifi(services, address, wifi, &devices.regulatory) } {
-                Ok(up) => rtw89_started(devices, address, up),
-                Err(down) => rtw89_failed(devices, address, down),
+                Ok(up) => rtw89_started(devices, address, up, variant),
+                Err(down) => rtw89_failed_as(devices, address, down, variant),
             }
             return;
         }
@@ -5241,6 +5378,120 @@ mod tests {
             Warning::Text(String::from("x")),
             Warning::Text(String::from("x"))
         );
+    }
+
+    /// An RTL8852BE's lines name the RTL8852BE, word for word as the
+    /// RTL8852CE's otherwise: its running firmware, a MAC left on, its
+    /// failure and a Bus Master that stayed on. The RTL8852CE's read as
+    /// they did.
+    #[test]
+    fn an_rtl8852be_is_named_in_its_lines() {
+        use net::wifi::realtek::ax::{AttachError, Variant};
+        let running = net::wifi::realtek::ax::Running {
+            cut: 1,
+            firmware: (0, 29, 29, 7),
+            mac: [0x00, 0xe0, 0x4c, 0x88, 0x52, 0xb0],
+            secure_boot: false,
+            mac_init: true,
+            ltr: false,
+            bacam_reset_timed_out: false,
+            h2c: net::wifi::realtek::ax::H2cAck {
+                rec: true,
+                done: true,
+                other_c2h: 0,
+                unmatched_ack: 0,
+                skipped: 0,
+                log: None,
+            },
+            phy: None,
+            rfk: None,
+            rf18: None,
+            scan: None,
+        };
+        let wifi = identity(3, 0, 0x10ec, 0xb852, 0x02_80_00);
+        assert_eq!(rtw89_variant(&wifi), Variant::Rtl8852B);
+        assert_eq!(
+            rtw89_variant(&identity(3, 0, 0x10ec, 0xc852, 0x02_80_00)),
+            Variant::Rtl8852C
+        );
+        let mut devices = Devices {
+            network_functions: alloc::vec![wifi],
+            ..Devices::default()
+        };
+        rtw89_reported_as(
+            &mut devices,
+            wifi.address,
+            true,
+            &running,
+            Variant::Rtl8852B,
+        );
+        let down = native::Rtw89Down {
+            error: Error::Rtw89Station(AttachError::NoRegulatoryDatabase),
+            was_on: true,
+            kept: Some(Box::new(())),
+            bus_master: Some(Error::Native(ServiceError::Refused("model refusal"))),
+        };
+        rtw89_failed_as(&mut devices, wifi.address, down, Variant::Rtl8852B);
+        let warnings: Vec<String> = devices
+            .warnings
+            .iter()
+            .map(|(address, warning)| format!("HOST WARNING pci={address}: {warning}"))
+            .collect();
+        assert_eq!(
+            warnings,
+            [
+                "HOST WARNING pci=0000:03:00.0: RTL8852BE: its MAC was left powered on; Stambha \
+                 powered it off before taking the device over",
+                "HOST WARNING pci=0000:03:00.0: RTL8852BE firmware running: cut 1, firmware \
+                 0.29.29.7, MAC 00:e0:4c:..:..:b0, secure boot off, MAC init done, LTR off, H2C \
+                 OFLD_CFG acknowledged (receive and done)",
+                "HOST WARNING pci=0000:03:00.0: RTL8852BE: its MAC was left powered on; Stambha \
+                 powered it off before taking the device over",
+            ]
+        );
+        let failures: Vec<String> = devices
+            .failures
+            .iter()
+            .map(|(address, error)| {
+                format!(
+                    "HOST DEVICE FAILED pci={address} ({}) error={error}",
+                    devices.subsystem(*address, error)
+                )
+            })
+            .collect();
+        assert_eq!(
+            failures,
+            [
+                "HOST DEVICE FAILED pci=0000:03:00.0 (Wi-Fi) error=rtw89: RTL8852BE: no \
+                 regulatory database",
+                "HOST DEVICE FAILED pci=0000:03:00.0 (Wi-Fi) error=rtw89: RTL8852BE: Bus Master \
+                 could not be cleared after the failure: model refusal",
+            ]
+        );
+        assert_eq!(
+            format!("{}", plain(&devices.failures[0].1)),
+            "RTL8852BE: no regulatory database"
+        );
+        // A failure outside rtw89's own reads as it is.
+        assert_eq!(
+            format!(
+                "{}",
+                rtw89_error(Error::Native(ServiceError::Unavailable), Variant::Rtl8852B)
+            ),
+            format!("{}", Error::Native(ServiceError::Unavailable))
+        );
+        // The RTL8852CE's words are unchanged.
+        assert_eq!(
+            format!("{}", rtw89_running_as(&running, Variant::Rtl8852C)),
+            format!("{}", rtw89_running(&running))
+        );
+        assert!(matches!(
+            rtw89_error(
+                Error::Rtw89Station(AttachError::NoRegulatoryDatabase),
+                Variant::Rtl8852C
+            ),
+            Error::Rtw89Station(AttachError::NoRegulatoryDatabase)
+        ));
     }
 
     #[test]

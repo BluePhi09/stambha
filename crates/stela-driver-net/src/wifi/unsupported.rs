@@ -34,15 +34,12 @@ pub fn reason(vendor: u16, device: u16) -> Option<&'static str> {
         (0x14c3, 0x7603 | 0x7602 | 0x7612 | 0x7662 | 0x7610 | 0x7630 | 0x7650) => {
             "MediaTek MT76x0, MT76x2 or MT7603 (Linux mt76): no driver here"
         }
-        // rtw88 and rtw89. RTL8822CE, RTL8821CE and RTL8852CE run a station
-        // here.
+        // rtw88 and rtw89. RTL8822CE, RTL8821CE, RTL8852CE and RTL8852BE
+        // (10ec:b852 and 10ec:b85b, experimental) run a station here.
         (0x10ec, 0xb822) => "Realtek RTL8822BE (Linux rtw88_8822be): no driver here",
         (0x10ec, 0xd723) => "Realtek RTL8723DE (Linux rtw88_8723de): no driver here",
         (0x10ec, 0x8813) => "Realtek RTL8814AE (Linux rtw88_8814ae): no driver here",
         (0x10ec, 0x8852 | 0xa85a) => "Realtek RTL8852AE (Linux rtw89_8852ae): no driver here",
-        (0x10ec, 0xb852 | 0xb85b) => {
-            "Realtek RTL8852BE (Linux rtw89_8852be): firmware is parsed but no station driver here"
-        }
         (0x10ec, 0xb520) => "Realtek RTL8852BE-VT (Linux rtw89_8852bte): no driver here",
         (0x10ec, 0xb851) => "Realtek RTL8851BE (Linux rtw89_8851be): no driver here",
         (0x10ec, 0x8922 | 0x892b) => "Realtek RTL8922AE (Linux rtw89_8922ae): no driver here",
@@ -168,6 +165,8 @@ mod tests {
             (0x8086, 0x51f0),
             (0x8086, 0x272b),
             (0x14c3, 0x7920),
+            (0x10ec, 0xb852),
+            (0x10ec, 0xb85b),
         ] {
             assert_eq!(reason(vendor, device), None, "{vendor:04x}:{device:04x}");
         }
@@ -180,7 +179,8 @@ mod tests {
             (0x8086, 0x9df0, "iwlwifi"),
             (0x8086, 0x24fd, "iwlwifi"),
             (0x14c3, 0x7990, "mt7996e"),
-            (0x10ec, 0xb852, "rtw89_8852be"),
+            (0x10ec, 0xb520, "rtw89_8852bte"),
+            (0x10ec, 0xb851, "rtw89_8851be"),
             (0x10ec, 0xb822, "rtw88_8822be"),
             (0x17cb, 0x1103, "ath11k_pci"),
             (0x17cb, 0x1109, "ath12k"),

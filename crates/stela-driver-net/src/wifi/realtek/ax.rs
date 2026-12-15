@@ -148,6 +148,7 @@ pub mod vif;
 pub use attach::{AttachError, attach};
 pub use bringup::{
     BringUpError, Earlier, FirmwareFile, Host, Rf18, Rf18Line, Running, bring_up, quiesce,
+    quiesce_variant,
 };
 pub use command::H2cAck;
 pub use fwdl::download;
@@ -158,6 +159,7 @@ pub use io::{
 };
 pub use live::{Live, StartError};
 pub use phy::{PhyReport, RfkReport};
+pub use variant::Variant;
 // `pci::pre_init` and `dmac::pre_init` are reached by their module only.
 pub use pci::{Ch12, Rings, encode_txbd};
 pub use power::{power_on, xtal_si_read, xtal_si_write};

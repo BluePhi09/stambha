@@ -220,13 +220,42 @@ impl Running {
     }
 }
 
-impl fmt::Display for Running {
+/// A report or failure as the boot log says it of `variant`'s chip
+/// ([`Running::named`], [`BringUpError::named`]).
+pub struct Named<'a, T> {
+    inner: &'a T,
+    variant: Variant,
+}
+
+impl fmt::Display for Named<'_, Running> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.inner.write(f, self.variant.name())
+    }
+}
+
+impl fmt::Display for Named<'_, BringUpError> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.inner.write(f, self.variant.name())
+    }
+}
+
+impl Running {
+    /// This report as it reads of `variant`'s chip: its [`fmt::Display`]
+    /// is the RTL8852CE's, and an RTL8852BE's reads "RTL8852BE firmware
+    /// running: …".
+    pub fn named(&self, variant: Variant) -> Named<'_, Self> {
+        Named {
+            inner: self,
+            variant,
+        }
+    }
+
+    fn write(&self, f: &mut fmt::Formatter<'_>, chip: &str) -> fmt::Result {
         let (a, b, c, d) = self.firmware;
         let m = self.mac;
         write!(
             f,
-            "RTL8852CE firmware running: cut {}, firmware {a}.{b}.{c}.{d}, \
+            "{chip} firmware running: cut {}, firmware {a}.{b}.{c}.{d}, \
              MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}, secure boot {}",
             self.cut,
             m[0],
@@ -279,6 +308,12 @@ impl fmt::Display for Running {
             write!(f, "{scan}")?;
         }
         Ok(())
+    }
+}
+
+impl fmt::Display for Running {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.write(f, Variant::Rtl8852C.name())
     }
 }
 
@@ -368,7 +403,23 @@ impl BringUpError {
 
 impl fmt::Display for BringUpError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "RTL8852CE bring-up: {}: ", self.step)?;
+        self.write(f, Variant::Rtl8852C.name())
+    }
+}
+
+impl BringUpError {
+    /// This failure as it reads of `variant`'s chip: its [`fmt::Display`]
+    /// is the RTL8852CE's, and an RTL8852BE's reads "RTL8852BE bring-up:
+    /// <step>: …".
+    pub fn named(&self, variant: Variant) -> Named<'_, Self> {
+        Named {
+            inner: self,
+            variant,
+        }
+    }
+
+    fn write(&self, f: &mut fmt::Formatter<'_>, chip: &str) -> fmt::Result {
+        write!(f, "{chip} bring-up: {}: ", self.step)?;
         if let Some(rf) = self.rf {
             write!(f, "{rf}: ")?;
         }
@@ -749,6 +800,36 @@ pub fn quiesce<I: AxIo + ?Sized>(io: &mut I) -> Result<bool, AxError> {
             debug_assert!(state == power::MAC_AX_MAC_LPS || state == 3);
             Err(AxError::MacPowerState(state))
         }
+    }
+}
+
+/// [`quiesce`] for `variant`'s chip of cut `cut`: the RTL8852CE's runs
+/// unchanged. An RTL8852BE whose MAC is on has its PCIe DMA stopped through
+/// its own registers ([`pci::stop_dma_variant`]), then its own power-off
+/// function and the same scoreboard ([`power::power_switch_off_variant`]),
+/// with the zeroed efuse inputs Linux has before its first efuse read
+/// ([`PowerInputs::default`] at `cut`). LPS and the undefined state are
+/// refused as for the RTL8852CE.
+pub fn quiesce_variant<I: AxIo + ?Sized>(
+    io: &mut I,
+    variant: Variant,
+    cut: u8,
+) -> Result<bool, AxError> {
+    if variant == Variant::Rtl8852C {
+        return quiesce(io);
+    }
+    match power::mac_state(io)? {
+        power::MAC_AX_MAC_OFF => Ok(false),
+        power::MAC_AX_MAC_ON_STATE => {
+            pci::stop_dma_variant(io, variant)?;
+            let inputs = PowerInputs {
+                cut,
+                ..PowerInputs::default()
+            };
+            power::power_switch_off_variant(io, variant, inputs)?;
+            Ok(true)
+        }
+        state => Err(AxError::MacPowerState(state)),
     }
 }
 
