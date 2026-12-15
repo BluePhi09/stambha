@@ -105,6 +105,7 @@ pub mod bringup;
 pub mod c2h;
 pub mod chan;
 pub mod channel;
+pub mod channel_8852b;
 pub mod cmac;
 pub mod coex;
 pub mod command;

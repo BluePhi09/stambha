@@ -1030,9 +1030,26 @@ fn set_gain_offset_8852b<I: AxIo + ?Sized>(
     io: &mut I,
     gain: &GainOffset8852b<'_>,
 ) -> Result<(), AxError> {
+    set_gain_offset_8852b_at(io, gain, SUBBAND_2G, GAIN_OFFSET_2G_OFDM, true)
+}
+
+/// `rtw8852bx_set_gain_offset(subband, PHY0)` (rtw8852b_common.c:632-703)
+/// for any 2.4 or 5 GHz subband, as [`set_gain_offset_8852b`] describes it
+/// for 2.4 GHz: `subband` is the `rtw89_subband` value (the
+/// `PhyEfuse8852b::gain_comp` index), `ofdm` the
+/// `rtw89_subband_to_gain_offset_band_of_ofdm` index into
+/// `RxGain::offset`, and the CCK RPL offset is written on 2.4 GHz only
+/// (`is_2g`). The channel switch's `rtw8852bx_ctrl_ch` runs it.
+pub(super) fn set_gain_offset_8852b_at<I: AxIo + ?Sized>(
+    io: &mut I,
+    gain: &GainOffset8852b<'_>,
+    subband: usize,
+    ofdm: usize,
+    is_2g: bool,
+) -> Result<(), AxError> {
     if let Some(comp) = gain.gain_comp {
         for (reg, path) in R_AGC_RSVD.into_iter().zip(comp) {
-            let tmp = clamp_s8(i32::from(path[SUBBAND_2G]) << 2);
+            let tmp = clamp_s8(i32::from(path[subband]) << 2);
             bb::field32(io, reg, MASKBYTE0, tmp)?;
         }
     }
@@ -1042,12 +1059,12 @@ fn set_gain_offset_8852b<I: AxIo + ?Sized>(
     let [offset_base, rssi_base] = gain.bases.map(i32::from);
     let offset = gain.rx_gain.offset;
     for (reg, path) in R_G_TIA1_LNA6_OP1DB_V1.into_iter().zip(offset) {
-        let ofst = -i32::from(path[GAIN_OFFSET_2G_OFDM]);
+        let ofst = -i32::from(path[ofdm]);
         let tmp = clamp_s8(-((ofst << 2) + (offset_base >> 2)));
         bb::field32(io, reg, B_R_G_OFST_MASK, tmp)?;
     }
     // `antenna_rx` is not RF_B: path A's offsets.
-    let offset_ofdm = -i32::from(offset[0][GAIN_OFFSET_2G_OFDM]);
+    let offset_ofdm = -i32::from(offset[0][ofdm]);
     let offset_cck = -i32::from(offset[0][GAIN_OFFSET_2G_CCK]);
     bb::field32(
         io,
@@ -1061,6 +1078,9 @@ fn set_gain_offset_8852b<I: AxIo + ?Sized>(
         B_RPL1_BIAS_MASK,
         clamp_s8((offset_ofdm << 4) + rssi_base),
     )?;
+    if !is_2g {
+        return Ok(());
+    }
     let cck = ((offset_cck << 3) + (offset_base >> 1))
         .clamp(i32::from(i8::MIN >> 1), i32::from(i8::MAX >> 1));
     bb::field32(io, R_RX_RPL_OFST, B_RX_RPL_OFST_CCK_MASK, cck as u32)

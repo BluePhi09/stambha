@@ -143,12 +143,14 @@ use super::bb::BbGain;
 use super::bringup::{self, BringUpError, Calibrated, FirmwareFile, Host, Running};
 use super::c2h::{BCNFLTR_BEACON_LOSS, BcnFltr, C2h, SCAN_END};
 use super::chan::{Chan, frequency};
-use super::channel::{self, ChannelError, ChannelInputs, TxPower};
+use super::channel::{self, ChannelChip, ChannelError, ChannelInputs, TxPower};
+use super::channel_8852b::Chip8852b;
 use super::command::{Parked, Session};
 use super::core_tail;
 use super::dm::Dig;
 use super::efuse::RxGain;
 use super::h2c::{H2c, ScanChannel};
+use super::h2creg::H2cReg;
 use super::io::{AxError, AxIo, poll32};
 use super::keys::{self, KeyCam};
 use super::pci::{Rings, TX_DONE, TxChannel, TxPools, WD_HEAD_BYTES, releases};
@@ -272,6 +274,12 @@ pub struct Live<I: AxIo> {
     offset_base: i8,
     tables: TxPowerTables,
     regds: (Regds, [u8; 2]),
+    /// The RTL8852BE's channel switch inputs beyond the RTL8852CE's: its
+    /// `rssi_base`, its phycap gain compensation, and the firmware register
+    /// mailbox's counters its scheduler pauses carry on.
+    rssi_base: i8,
+    gain_comp: Option<[[i8; 5]; 2]>,
+    h2creg: H2cReg,
     /// The channel the last switch set.
     chan: Chan,
     /// The channel context's chandef, which a scan's restore returns to:
@@ -435,6 +443,42 @@ pub unsafe fn leave_ips<I: AxIo + ?Sized>(
     unsafe { vif::init(io, session, mac) }.map_err(at("vif init"))
 }
 
+/// [`leave_ips`] for the chip `chip` names: the RTL8852CE's runs unchanged.
+/// The RTL8852BE's runs the same three steps with its own parts:
+/// [`core_tail::run_variant`] (no BA CAM H2Cs), its channel switch
+/// ([`channel::set_channel_variant`], `rtw8852b_set_channel` and
+/// `rtw8852bx_set_txpwr` between its help's halves), then [`vif::init`],
+/// whose default CMAC table H2C the session's [`H2c`] builds for the
+/// RTL8852BE (`H2C_FUNC_MAC_CCTLINFO_UD` with its TX path). Linux's
+/// `rtw8852b_rfk_band_changed` after the first switch (its TSSI scan) is not
+/// ported, as no TSSI is.
+///
+/// # Safety
+/// [`leave_ips`]'s contract.
+pub unsafe fn leave_ips_variant<I: AxIo + ?Sized>(
+    io: &mut I,
+    session: &mut Session<'_>,
+    mac: [u8; 6],
+    chan: &Chan,
+    inputs: &ChannelInputs<'_>,
+    power: TxPower<'_>,
+    chip: ChannelChip<'_>,
+) -> Result<(), ScanError> {
+    let b = match chip {
+        ChannelChip::Rtl8852C => {
+            // SAFETY: the caller's contract, forwarded unchanged.
+            return unsafe { leave_ips(io, session, mac, chan, inputs, power) };
+        }
+        b @ ChannelChip::Rtl8852B(_) => b,
+    };
+    let at = |step: &'static str| move |error: AxError| ScanError { step, error };
+    // SAFETY: the caller's contract is `core_tail::run_variant`'s.
+    unsafe { core_tail::run_variant(io, session, Variant::Rtl8852B) }.map_err(at("core start"))?;
+    channel::set_channel_variant(io, chan, inputs, power, b).map_err(|e| at(e.step)(e.error))?;
+    // SAFETY: as above, `vif::init`'s.
+    unsafe { vif::init(io, session, mac) }.map_err(at("vif init"))
+}
+
 /// Bring an RTL8852CE of cut `cut` up on `firmware` for `host` and keep it
 /// running (M3 spec S2-S3): the bring-up through `rtw89_phy_dm_init`
 /// ([`super::bringup::bring_up`]'s steps 1-14, with the file's TX power
@@ -487,8 +531,9 @@ pub unsafe fn start<I: AxIo>(
     }
 }
 
-/// [`start`] for `variant`'s chip. The RTL8852BE's start stops after its
-/// `rtw89_phy_dm_init`, at `"set channel"`, until its `rtw89_leave_ips` is
+/// [`start`] for `variant`'s chip, [`leave_ips_variant`] in place of
+/// [`leave_ips`]. The RTL8852BE's start stops after its `rtw89_leave_ips`,
+/// at `"tx rings"`, until its data path (v0 TX and RX descriptors) is
 /// ported, and is shut down there as a later failure is.
 ///
 /// # Safety
@@ -538,7 +583,11 @@ pub unsafe fn start_variant<I: AxIo>(
         offset_base,
         tables,
         regds,
+        rssi_base,
+        gain_comp,
+        mut h2creg,
     } = calibrated;
+    let variant = rings.variant();
     // Every failure from here on follows the calibration, so it keeps RF
     // 0x18 as the bring-up's do.
     let failed = |step: &'static str, error: AxError| BringUpError {
@@ -556,21 +605,31 @@ pub unsafe fn start_variant<I: AxIo>(
         regds: regds.0,
     };
     let left = match Chan::new20(BOOT_CHANNEL.band, BOOT_CHANNEL.channel) {
-        // The RTL8852BE's rtw89_leave_ips (its core start tail and channel
-        // set) is the next layer of its port; until then its start stops
-        // here, calibrated, and is shut down as any later failure is.
-        Ok(_) if rings.variant() == Variant::Rtl8852B => Err(ScanError {
-            step: "set channel",
-            error: AxError::Mac("the RTL8852BE channel set is not ported yet"),
-        }),
         Ok(chan) => {
             let mut session = Session::new(&mut rings, &mut h2c, BOOT_CHANNEL);
+            let chip = match variant {
+                Variant::Rtl8852C => ChannelChip::Rtl8852C,
+                Variant::Rtl8852B => ChannelChip::Rtl8852B(Chip8852b {
+                    gain_comp,
+                    rssi_base,
+                    h2creg: &mut h2creg,
+                }),
+            };
             // SAFETY: the caller's contract is `leave_ips`'s: `power_up`
             // programmed these rings through this window with a
             // `pci::pre_init` that succeeded, and its OFLD_CFG wait and radio
             // steps submitted and polled on them since.
-            let left =
-                unsafe { leave_ips(&mut io, &mut session, running.mac, &chan, &inputs, power) };
+            let left = unsafe {
+                leave_ips_variant(
+                    &mut io,
+                    &mut session,
+                    running.mac,
+                    &chan,
+                    &inputs,
+                    power,
+                    chip,
+                )
+            };
             left.map(|()| (chan, session.park()))
         }
         Err(error) => Err(ScanError {
@@ -578,6 +637,18 @@ pub unsafe fn start_variant<I: AxIo>(
             error,
         }),
     };
+    // The RTL8852BE's data path (`rtw89_core_fill_txdesc` and its v0 RX
+    // descriptors; `txd`, `receive` and `ppdu` are the RTL8852C's v1) is the
+    // next layer of its port: until then its start stops here, after
+    // `rtw89_leave_ips`, before its TX pools, and is shut down as any later
+    // failure is.
+    let left = left.and_then(|left| match variant {
+        Variant::Rtl8852C => Ok(left),
+        Variant::Rtl8852B => Err(ScanError {
+            step: "tx rings",
+            error: AxError::Mac("the RTL8852BE data path is not ported yet"),
+        }),
+    });
     let left = left.map_err(|e| failed(e.step, e.error)).and_then(|left| {
         // SAFETY: the caller's `Rings::install` contract, which is
         // `TxPools::install`'s, for the rings' own requester and domain.
@@ -613,6 +684,9 @@ pub unsafe fn start_variant<I: AxIo>(
         offset_base,
         tables,
         regds,
+        rssi_base,
+        gain_comp,
+        h2creg,
         chan,
         home: chan,
         scan: None,
@@ -828,7 +902,16 @@ impl<I: AxIo> Live<I> {
             tables: &self.tables,
             regds: self.regds.0,
         };
-        if let Err(failed) = channel::set_channel(&mut self.io, chan, &inputs, power) {
+        let chip = match self.rings.variant() {
+            Variant::Rtl8852C => ChannelChip::Rtl8852C,
+            Variant::Rtl8852B => ChannelChip::Rtl8852B(Chip8852b {
+                gain_comp: self.gain_comp,
+                rssi_base: self.rssi_base,
+                h2creg: &mut self.h2creg,
+            }),
+        };
+        let switched = channel::set_channel_variant(&mut self.io, chan, &inputs, power, chip);
+        if let Err(failed) = switched {
             self.power_off();
             return Err(failed);
         }

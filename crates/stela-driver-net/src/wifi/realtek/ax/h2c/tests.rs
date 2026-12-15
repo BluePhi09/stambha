@@ -846,3 +846,33 @@ fn ba_cam_start_and_stop_bytes() {
         (0x0000_0300, 0x7000_0000)
     );
 }
+
+#[test]
+fn rtl8852b_default_cmac_tbl_is_cctlinfo_ud_with_its_tx_path() {
+    let mut h2c = H2c::after_download_variant(Variant::Rtl8852B);
+    let (seq, p) = h2c.default_cmac_tbl(0);
+    assert_eq!(seq, 0);
+    let payload = &p[p.len() - 68..];
+    let header = &p[p.len() - 76..p.len() - 68];
+    // MAC (1) | FR_EXCHG (5) << 2, func CCTLINFO_UD (2), seq 0; 76 bytes,
+    // REC_ACK (seq 0) and DONE_ACK.
+    assert_eq!(header, &[0x15, 0x02, 0x00, 0x00, 0x4C, 0xC0, 0x00, 0x00]);
+    let words: Vec<u32> = (0..17).map(|i| word(payload, i)).collect();
+    let mut want = [0u32; 17];
+    want[0] = 0x80;
+    // NTX_PATH_EN RF_AB, PATH_MAP_A 0, PATH_MAP_B 1, ANTSEL_A..D 0.
+    want[6] = 0x0043_0000;
+    want[9] = 0x0020_0000;
+    // TXPWR_MODE's mask.
+    want[13] = 0x0E00;
+    want[14] = 0xF0FF_0000;
+    want[15] = 0x0F0C_0000;
+    assert_eq!(words, want);
+}
+
+#[test]
+fn rtl8852c_default_cmac_tbl_is_unchanged_by_the_variant() {
+    let mut c = H2c::after_download_variant(Variant::Rtl8852C);
+    let mut at = H2c::at(0);
+    assert_eq!(c.default_cmac_tbl(3), at.default_cmac_tbl(3));
+}

@@ -56,6 +56,9 @@ pub(super) const H2C_FUNC_LOG_CFG: u8 = 0;
 /// `H2C_FUNC_MAC_CCTLINFO_UD_V1` (`fw.h:4744-4748`, `rtw8852c.c:3260`).
 pub(super) const H2C_CL_MAC_FR_EXCHG: u8 = 5;
 pub(super) const H2C_FUNC_MAC_CCTLINFO_UD_V1: u8 = 0xA;
+/// 8852B's `h2c_cctl_func_id`, `H2C_FUNC_MAC_CCTLINFO_UD` (`fw.h:4745`,
+/// `rtw8852b.c:1055`).
+pub(super) const H2C_FUNC_MAC_CCTLINFO_UD: u8 = 0x2;
 /// 8852C's `h2c_dctl_sec_cam`, `rtw89_fw_h2c_dctl_sec_cam_v1`'s func
 /// `H2C_FUNC_MAC_DCTLINFO_UD_V1` (`fw.h:4747`, `rtw8852c.c:3112`).
 pub(super) const H2C_FUNC_MAC_DCTLINFO_UD_V1: u8 = 0x9;
@@ -558,18 +561,30 @@ impl H2c {
     /// mask w9 b21; DOPPLER_CTRL w7 `[19:18]` and TXPWR_TOLERENCE w7 `[27:24]`
     /// = 0 with their masks w15 `[19:18]` and `[27:24]` (`fw.h:734-741`,
     /// `:792-797`, `:1277-1303`). `DATA_DCM` is AP-only.
+    ///
+    /// On the RTL8852BE (an [`H2c`] for [`Variant::Rtl8852B`]) the
+    /// `h2c_cctl_func_id` is CCTLINFO_UD (2, rtw8852b.c:1055, fw.h:4745), so
+    /// Linux also writes TXPWR_MODE 0 (w5 `[11:9]`, mask w13 `[11:9]`), the
+    /// TX path of `__rtw89_fw_h2c_set_tx_path` (fw.c:3589-3610) with
+    /// `antenna_tx` 0 and two RF paths: NTX_PATH_EN `RF_AB` (3, w6
+    /// `[19:16]`), PATH_MAP_A 0 (w6 `[21:20]`) and PATH_MAP_B 1 (w6
+    /// `[23:22]`), and ANTSEL_A..D 0 (w6 b28..b31), each with its mask in w14
+    /// (fw.h:1051-1057, 1163-1225).
     pub fn default_cmac_tbl(&mut self, macid: u8) -> (u8, Vec<u8>) {
         let mut w = [0u32; 17];
         w[0] = field(u32::from(macid), 6, 0) | field(1, 7, 7);
         w[9] = field(1, 21, 21);
         w[15] = field(0x3, 19, 18) | field(0xF, 27, 24);
-        self.packet(
-            H2C_CAT_MAC,
-            H2C_CL_MAC_FR_EXCHG,
-            H2C_FUNC_MAC_CCTLINFO_UD_V1,
-            true,
-            &le_words(&w),
-        )
+        let func = if self.variant == Variant::Rtl8852B {
+            w[13] = field(0x7, 11, 9);
+            w[6] = field(0x3, 19, 16) | field(0, 21, 20) | field(1, 23, 22);
+            w[14] =
+                field(0xF, 19, 16) | field(0x3, 21, 20) | field(0x3, 23, 22) | field(0xF, 31, 28);
+            H2C_FUNC_MAC_CCTLINFO_UD
+        } else {
+            H2C_FUNC_MAC_CCTLINFO_UD_V1
+        };
+        self.packet(H2C_CAT_MAC, H2C_CL_MAC_FR_EXCHG, func, true, &le_words(&w))
     }
 
     /// `rtw89_cam_send_sec_key_cmd` for a CCMP-128 key (M3 spec S12.2,

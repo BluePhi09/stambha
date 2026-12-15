@@ -592,6 +592,17 @@ pub(super) struct Calibrated {
     pub offset_base: i8,
     pub tables: TxPowerTables,
     pub regds: (Regds, [u8; 2]),
+    /// The second RPL bias `rtw89_phy_dm_init` read: on the RTL8852BE
+    /// `efuse_gain.rssi_base[PHY0]`, which its channel switch's
+    /// `set_gain_offset` reads; unused on the RTL8852CE.
+    pub rssi_base: i8,
+    /// The RTL8852BE's phycap gain compensation when `comp_valid`; `None`
+    /// on the RTL8852CE.
+    pub gain_comp: Option<[[i8; 5]; 2]>,
+    /// The firmware register mailbox's counters as the calibration left
+    /// them, for the RTL8852BE's channel switches; untouched on the
+    /// RTL8852CE.
+    pub h2creg: H2cReg,
 }
 
 /// [`bring_up`]'s steps before `rtw89_leave_ips` (its "phy tables" check
@@ -952,8 +963,9 @@ unsafe fn acknowledge<I: AxIo + ?Sized>(
     // rtw89_phy_dm_init (core.c:6697), each chip's own. A failure after the
     // reads keeps them: a failed run is the one most likely to need them.
     // The mailbox counters are zero after the download (fw.c:2023-2024).
-    // Only the RTL8852BE's RX DCK uses the mailbox so far; whatever uses it
-    // next (its channel set's scheduler pause) must carry them on from here.
+    // The RTL8852BE's RX DCK uses the mailbox here, and its channel
+    // switches' scheduler pauses go on from where it left the counters
+    // (`Calibrated::h2creg`).
     let mut h2creg = H2cReg::after_download();
     let chip = match rings.variant() {
         Variant::Rtl8852C => CalibrateChip::Rtl8852C,
@@ -1000,6 +1012,9 @@ unsafe fn acknowledge<I: AxIo + ?Sized>(
         offset_base: offset_base[0],
         tables: started.tables,
         regds: started.regds,
+        rssi_base: offset_base[1],
+        gain_comp: started.gain_comp,
+        h2creg,
     };
     (Ok(calibrated), true)
 }
