@@ -119,6 +119,7 @@ pub mod io;
 pub mod keys;
 pub mod live;
 pub mod pci;
+pub mod pci_8852b;
 pub mod phy;
 pub mod phy_table;
 pub mod power;
