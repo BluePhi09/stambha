@@ -297,6 +297,49 @@ fn attach_scan_join_handshake_and_data() {
     )));
 }
 
+/// A boot with no network saved starts the BCM4350 scanning only, as every
+/// other radio: it joins nothing by itself, lists what it hears for macOS's
+/// own Wi-Fi menu, and joins the network macOS picks.
+#[test]
+fn with_no_network_saved_it_scans_for_the_guest_and_joins_its_choice() {
+    let _clock = test_clock::virtualize();
+    let (mut kept, model) = started(Network::scan_only(None));
+    scan_finds(&mut kept, &model, &[home(&RSN)]);
+    assert_eq!(kept.scan_generation(), 1);
+    assert_eq!(kept.scan_results()[0].ssid, b"home");
+    assert_eq!(kept.fullmac().state, station::State::Idle);
+    assert!(!sets(&model.borrow()).iter().any(|name| name == b"join"));
+    assert_eq!(kept.take_join(), None);
+    assert!(!kept.carrier());
+
+    // macOS's menu picks the network: the keeper scans for it and joins.
+    assert!(kept.join_network(b"home", Secret::Psk(Zeroizing::new(PSK_KEY))));
+    assert_eq!(kept.receive().unwrap(), None);
+    assert_eq!(kept.fullmac().state, station::State::Scanning);
+    {
+        let mut m = model.borrow_mut();
+        m.events.push_back(build(
+            event::ESCAN_RESULT,
+            status::PARTIAL,
+            0,
+            0,
+            [0; 6],
+            &result_event(&home(&RSN), 0xd024),
+        ));
+        m.events.push_back(build(
+            event::ESCAN_RESULT,
+            status::SUCCESS,
+            0,
+            0,
+            [0; 6],
+            &[],
+        ));
+    }
+    assert_eq!(turn(&mut kept), None);
+    assert_eq!(kept.fullmac().state, station::State::Joining);
+    assert!(sets(&model.borrow()).ends_with(&[b"join".to_vec()]));
+}
+
 #[test]
 fn a_network_the_scan_misses_is_not_in_range() {
     let _clock = test_clock::virtualize();
