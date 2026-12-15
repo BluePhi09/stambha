@@ -68,6 +68,7 @@ pub mod gpu_triage;
 pub mod guarded_stacks;
 pub mod guest_audio;
 pub mod guest_bluetooth;
+pub mod usb_audio_output;
 pub mod guest_screen;
 pub mod guest_session;
 pub mod guest_timeouts;
