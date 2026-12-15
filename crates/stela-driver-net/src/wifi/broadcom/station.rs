@@ -101,6 +101,35 @@ impl<P: Pcie> FullMac<P> {
         Self::configure(pcie, alloc, chip, msgbuf, timeout_us)
     }
 
+    /// [`Self::start`], and on a failure after the firmware announced its
+    /// shared area, the lines its console printed, which say why on the
+    /// firmware's side.
+    pub fn start_reporting(
+        mut pcie: P,
+        alloc: &mut dyn DmaAllocator,
+        mut chip: Chip,
+        image: &[u8],
+        nvram: Option<&[u8]>,
+        timeout_us: u64,
+    ) -> Result<Self, (Error, Vec<String>)> {
+        let shared =
+            pcie::download(&mut pcie, &mut chip, image, nvram).map_err(|e| (e, Vec::new()))?;
+        let pcie2 = chip
+            .core(erom::CORE_PCIE2)
+            .ok_or((Error::Chip(erom::Error::Erom("no PCIE2 core")), Vec::new()))?;
+        let mut msgbuf = match Msgbuf::attach(&mut pcie, alloc, shared, pcie2) {
+            Ok(msgbuf) => msgbuf,
+            Err(error) => return Err((error, Vec::new())),
+        };
+        match Self::configured(&mut pcie, alloc, &mut msgbuf, timeout_us) {
+            Ok(identity) => Ok(Self::running(pcie, chip, msgbuf, identity, timeout_us)),
+            Err(error) => {
+                let console = msgbuf.console_lines(&mut pcie).unwrap_or_default();
+                Err((error, console))
+            }
+        }
+    }
+
     /// `brcmf_c_preinit_dcmds` and `brcmf_config_dongle` over running rings.
     pub fn configure(
         mut pcie: P,
@@ -109,15 +138,29 @@ impl<P: Pcie> FullMac<P> {
         mut msgbuf: Msgbuf,
         timeout_us: u64,
     ) -> Result<Self, Error> {
+        let identity = Self::configured(&mut pcie, alloc, &mut msgbuf, timeout_us)?;
+        Ok(Self::running(pcie, chip, msgbuf, identity, timeout_us))
+    }
+
+    fn configured(
+        pcie: &mut P,
+        alloc: &mut dyn DmaAllocator,
+        msgbuf: &mut Msgbuf,
+        timeout_us: u64,
+    ) -> Result<Identity, Error> {
         let mut bus = Bus {
-            pcie: &mut pcie,
+            pcie,
             alloc,
-            msgbuf: &mut msgbuf,
+            msgbuf,
             timeout_us,
         };
         let identity = fwil::preinit(&mut bus)?;
         fwil::config_dongle(&mut bus)?;
-        Ok(Self {
+        Ok(identity)
+    }
+
+    fn running(pcie: P, chip: Chip, msgbuf: Msgbuf, identity: Identity, timeout_us: u64) -> Self {
+        Self {
             pcie,
             chip,
             msgbuf,
@@ -130,7 +173,7 @@ impl<P: Pcie> FullMac<P> {
             received: VecDeque::new(),
             eapol_outstanding: Vec::new(),
             timeout_us,
-        })
+        }
     }
 
     fn bus<'a>(&'a mut self, alloc: &'a mut dyn DmaAllocator) -> Bus<'a, P> {
@@ -179,6 +222,20 @@ impl<P: Pcie> FullMac<P> {
     pub fn disconnect(&mut self, alloc: &mut dyn DmaAllocator, reason: u16) -> Result<(), Error> {
         let bssid = self.bssid.unwrap_or([0xff; 6]);
         join::disconnect(&mut self.bus(alloc), bssid, reason)
+    }
+
+    /// Forget the firmware's scan or association without waiting for its
+    /// event, once a departure went unanswered: the TX flow ring is deleted
+    /// when the station was associated, and the station is idle again.
+    pub fn forget(&mut self, _alloc: &mut dyn DmaAllocator) -> Result<(), Error> {
+        let associated = self.state == State::Associated;
+        self.scan = None;
+        self.eapol_outstanding.clear();
+        self.state = State::Idle;
+        if associated {
+            self.msgbuf.delete_flowring(&mut self.pcie, 0)?;
+        }
+        Ok(())
     }
 
     /// An 802.3 frame out through the TX flow ring; EAPOL frames are

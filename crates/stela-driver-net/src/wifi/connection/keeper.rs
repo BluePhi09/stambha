@@ -356,7 +356,7 @@ const IDLE_SCAN_US: u64 = 30_000_000;
 
 /// wpa_supplicant's `wpas_auth_failed` delay after `failures` consecutive
 /// failed connections.
-fn failure_delay_us(failures: u32) -> u64 {
+pub(crate) fn failure_delay_us(failures: u32) -> u64 {
     let seconds = match failures {
         51.. => 300,
         11.. => 120,

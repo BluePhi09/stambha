@@ -5,13 +5,14 @@
 //! the exact PCI IDs taken, and the firmware file brcmfmac picks for the
 //! chip and its revision (`brcmf_pcie_fwnames`, `pcie.c:52-89`), the chip's
 //! cores ([`chip`]) and its PCIe bring-up to running firmware ([`pcie`]).
-//! Nothing starts a device at boot yet.
+//! A `--wifi` boot starts it (`stela_drivers::probe::native::broadcom_wifi`).
 //!
 //! A FullMAC chip runs its own scan, join and roaming: the host speaks to
 //! its firmware through message rings in shared memory (`msgbuf`) with
 //! named variables (`iovar`s) and reads its events, where every other chip
-//! here has its frames built by the host. Its station is a new path into
-//! the connection keeper, planned in the 0.6.6 Wi-Fi report.
+//! here has its frames built by the host. Its station ([`station`]) is kept
+//! connected by its own small keeper ([`keeper`]), which runs our
+//! supplicant over the data path.
 
 pub mod chip;
 pub mod erom;
@@ -19,6 +20,7 @@ pub mod escan;
 pub mod fweh;
 pub mod fwil;
 pub mod join;
+pub mod keeper;
 pub mod msgbuf;
 pub mod pcie;
 pub mod station;
