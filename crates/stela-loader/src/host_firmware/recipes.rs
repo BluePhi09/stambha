@@ -769,6 +769,16 @@ const MT7925_BLUETOOTH_LICENSE: Artifact = Artifact {
     ..MEDIATEK_LICENSE
 };
 
+/// `LICENCE.broadcom_bcm43xx`, which linux-firmware's WHENCE names for the
+/// brcmfmac PCIe images ("Redistributable").
+const BROADCOM_WIFI_LICENSE: Artifact = Artifact {
+    source: LINUX_FIRMWARE,
+    revision: WIFI_FIRMWARE_REVISION,
+    member: "LICENSES/LICENCE.broadcom_bcm43xx",
+    length: 4178,
+    sha256: "b16056fc91b82a0e3e8de8f86c2dac98201aa9dc3cbd33e8d38f1b087fcec30d",
+};
+
 const fn wifi(
     member: &'static str,
     length: usize,
@@ -982,6 +992,24 @@ const REALTEK_WIFI_LICENSE: Artifact = Artifact {
     length: 2115,
     sha256: "a61351665b4f264f6c631364f85b907d8f8f41f8b369533ef4021765f9f3b62e",
 };
+
+/// The BCM4350's two brcmfmac images, one per chip revision range
+/// (`stela_drivers::net::wifi::broadcom::Chip::firmware`). Experimental: no
+/// driver here loads them yet.
+pub const BROADCOM_WIFI: &[Recipe] = &[
+    wifi(
+        "brcm/brcmfmac4350c2-pcie.bin",
+        623304,
+        "423c2373faf403ce39c822312f8f4810e63f5b67ea62bfd60552af119591b115",
+        &BROADCOM_WIFI_LICENSE,
+    ),
+    wifi(
+        "brcm/brcmfmac4350-pcie.bin",
+        626140,
+        "5691d1e0ceb70baf18efb7a0ec6cb84feb9edd2d0700c525b42930c4e7e4b845",
+        &BROADCOM_WIFI_LICENSE,
+    ),
+];
 
 pub const REALTEK_WIFI: &[Recipe] = &[
     wifi(
@@ -1548,6 +1576,11 @@ pub fn require_wifi(inventory: &mut Inventory, vendor: u16, device: u16) -> Resu
                 "mediatek/WIFI_RAM_CODE_MT7961_1.bin",
             ],
         ),
+        (0x14e4, 0x43a3) => (
+            "broadcom-wifi",
+            "pci:14e4:43a3",
+            &["brcm/brcmfmac4350c2-pcie.bin", "brcm/brcmfmac4350-pcie.bin"],
+        ),
         (0x14c3, 0x7920) => (
             "wifi-mt792x",
             "pci:14c3:7920",
@@ -1686,6 +1719,17 @@ fn select_mediatek_wifi(request: &Request) -> Option<&'static Recipe> {
         return None;
     }
     MEDIATEK_WIFI
+        .iter()
+        .find(|recipe| recipe.image.member == request.name)
+}
+
+/// The Broadcom FullMAC driver's request: one of its chip's images under
+/// the chip's binding (`stela_drivers::net::wifi::broadcom`).
+fn select_broadcom_wifi(request: &Request) -> Option<&'static Recipe> {
+    if request.target.hardware != "pci:14e4:43a3" || request.target.revision != "linux-firmware" {
+        return None;
+    }
+    BROADCOM_WIFI
         .iter()
         .find(|recipe| recipe.image.member == request.name)
 }
@@ -2041,6 +2085,7 @@ pub fn recipe(request: &Request) -> Option<&'static Recipe> {
         "wifi-regulatory" => select_regulatory(request),
         "wifi-intel" => select_intel_wifi(request),
         "wifi-mt792x" => select_mediatek_wifi(request),
+        "broadcom-wifi" => select_broadcom_wifi(request),
         "mediatek-bluetooth-usb-mt79xx-v1" => select_mediatek_bluetooth(request),
         "realtek-bluetooth-usb-epatch-v1" | "realtek-bluetooth-usb-epatch-v2" => {
             select_realtek_bluetooth(request)
