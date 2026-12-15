@@ -281,6 +281,10 @@ pub const INSTALL_OPTION: &str = "--install";
 /// The install restores with the inventory's Update identity, over the
 /// installed system and keeping its data, instead of erasing the target.
 pub const UPDATE_RESTORE_OPTION: &str = "--update-restore";
+/// The stick holds an undo journal for a macOS update in place. While one
+/// is unfinished the Mac's containers are sealed, so a boot that finds
+/// no installed system there does not take it for a disk without one.
+pub const UNDO_JOURNAL_OPTION: &str = "--undo-journal";
 
 /// One startup choice.
 #[derive(Debug, Clone, PartialEq, Eq)]
