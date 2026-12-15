@@ -804,8 +804,10 @@ pub struct System {
     /// Restore with the inventory's Update identity (`--update-restore`).
     pub update_restore: bool,
     /// Use restored's development-board policy to keep and report FDR
-    /// failures while allowing the erase restore to continue
-    /// (`--development-restore`), a degraded mode.
+    /// failures while allowing the restore to continue
+    /// (`--development-restore`), a degraded mode. An update needs it too
+    /// when the disk's system was installed so ([`Self::development_board`]):
+    /// its tickets are the development board's.
     pub development_restore: bool,
     /// The disk's system was installed by a development restore, so it boots
     /// as the same development board; set from its bundle, not a flag.

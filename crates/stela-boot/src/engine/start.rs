@@ -2738,6 +2738,7 @@ fn prepare_restore(
         (Some(_), false, true) => restore::Mode::DevelopmentInstall,
         (Some(_), false, false) => restore::Mode::Install,
         (Some(_), true, false) => restore::Mode::Update,
+        (Some(_), true, true) => restore::Mode::DevelopmentUpdate,
         (None, _, false) => restore::Mode::Study,
         _ => unreachable!("validated restore-mode combination"),
     };
