@@ -30,3 +30,4 @@ pub mod power;
 pub mod rtc_anchor;
 pub mod storage;
 pub mod undo_journal;
+pub mod update_guard;

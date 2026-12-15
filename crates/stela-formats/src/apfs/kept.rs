@@ -41,6 +41,8 @@ pub struct ContainerId {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Layout {
     pub disk: gpt::Guid,
+    /// The block size its partition table counts in.
+    pub sector: u64,
     pub partitions: Vec<gpt::Partition>,
     pub containers: Vec<ContainerId>,
 }
@@ -50,9 +52,8 @@ impl Layout {
     /// that does not open fails the read: a disk that is not understood is
     /// not one to update.
     pub fn read<R: ReadAt>(source: &mut R) -> Result<Self> {
-        let table = partition_table(source)?
-            .ok_or_else(|| ApfsError::NotFound("a GUID partition table".into()))?
-            .1;
+        let (sector, table) = partition_table(source)?
+            .ok_or_else(|| ApfsError::NotFound("a GUID partition table".into()))?;
         let mut containers = Vec::new();
         for (offset, _) in container_partitions(source)? {
             let mut container = Container::open(&mut *source, offset)?;
@@ -77,6 +78,7 @@ impl Layout {
         }
         Ok(Self {
             disk: table.disk_guid,
+            sector,
             partitions: table.partitions,
             containers,
         })

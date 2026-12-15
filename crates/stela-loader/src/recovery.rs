@@ -68,7 +68,7 @@ use {
 };
 
 /// The RecoveryOSContainer (`Apple_APFS_Recovery`) partition type.
-pub const RECOVERY_PARTITION_TYPE: &str = "52637672-7900-11AA-AA11-00306543ECAC";
+pub use stela_formats::apfs::RECOVERY_PARTITION_TYPE;
 /// iBoot's `base-system-path`, below the boot directory.
 pub const BASE_SYSTEM_IMAGE: &str = "usr/standalone/firmware/arm64eBaseSystem.dmg";
 /// The OS environment iBoot enters for either copy.

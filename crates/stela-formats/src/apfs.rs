@@ -33,6 +33,8 @@ pub const PARTITION_TYPE: &str = "7C3457EF-0000-11AA-AA11-00306543ECAC";
 /// The iBootSystemContainer (`Apple_APFS_ISC`) partition type: iSCPreboot,
 /// xART and Hardware.
 pub const ISC_PARTITION_TYPE: &str = "69646961-6700-11AA-AA11-00306543ECAC";
+/// The GPT type of the recoveryOS container (`Apple_APFS_Recovery`).
+pub const RECOVERY_PARTITION_TYPE: &str = "52637672-7900-11AA-AA11-00306543ECAC";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApfsError {
