@@ -24,8 +24,9 @@
 //! of no input and output. Against 213, one `IOMobileFramebufferAP` method of
 //! unrecovered name is new at A521 (two `u32`, a `u64` and a `u32` in, a `u32`
 //! out), A521..A542 moved up one, and both swap submits take a record 0x150
-//! bytes longer ([`super::swap`]). Its callbacks were not compared, and no
-//! 26C62 guest has driven it.
+//! bytes longer, whose fields from the swap id on moved 0x40 bytes
+//! ([`super::swap`], measured on a 26C62 guest in QEMU). Its callbacks were
+//! not compared.
 //! The callbacks (`D` tags, [`CALLBACKS`]) are the same in 211 and 213: each
 //! `IOMobileFramebuffer_RemoteCalls::Dnnn_callback__` handler calls the same
 //! AP method with the same size checks.
