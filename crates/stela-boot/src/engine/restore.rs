@@ -1150,6 +1150,9 @@ impl Experiment {
                 if self.installed_macos {
                     super::bundle_repair::installed();
                 }
+                if self.mode.updates() {
+                    super::update::restore_finished();
+                }
                 output::arguments(format_args!(
                     "{}\n",
                     match self.mode {
