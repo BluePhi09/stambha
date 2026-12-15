@@ -15,6 +15,7 @@
 
 pub mod chip;
 pub mod erom;
+pub mod fwil;
 pub mod msgbuf;
 pub mod pcie;
 
