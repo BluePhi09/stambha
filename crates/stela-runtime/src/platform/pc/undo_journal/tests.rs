@@ -647,3 +647,24 @@ fn a_stick_is_measured_before_anything_is_written_to_the_disk() {
         assert_eq!(fit(need, DISK as u64, 100, slow), Err(Unfit::Slow));
     }
 }
+
+#[test]
+fn a_reader_of_a_sealed_disk_sees_what_the_guest_wrote_and_cannot_write() {
+    let rig = Rig::new(1);
+    let mut guarded = rig.start().unwrap();
+    guarded.write(SEAL / BLOCK as u64, &[4; UNIT]).unwrap();
+    guarded.updated().unwrap();
+    drop(guarded);
+    let seals = sealed(&mut rig.stick.clone()).unwrap();
+    assert_eq!(seals.len(), 2);
+    let mut view = Unsealed::new(rig.disk.clone(), seals);
+    let mut block = vec![0; UNIT + BLOCK];
+    view.read(SEAL / BLOCK as u64, &mut block).unwrap();
+    assert_eq!(block[..UNIT], [4; UNIT]);
+    view.read(0, &mut block).unwrap();
+    assert_eq!(block[..UNIT], old_disk()[..UNIT]);
+    assert_eq!(view.write(0, &[0; BLOCK]), Err(BlockError::ReadOnly));
+    // A finished journal seals nothing.
+    restore(&mut rig.disk.clone(), rig.stick.clone()).unwrap();
+    assert!(sealed(&mut rig.stick.clone()).unwrap().is_empty());
+}

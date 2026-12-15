@@ -12,14 +12,15 @@
 //! store). One journal then takes all of them back together. A Mac whose
 //! machine state is elsewhere is refused: its disk would go back to the old
 //! system and its NVRAM and SEP would not.
-use super::undo_journal::{self, Guarded, MAX_SEALS, Measured, Unfit};
+use super::undo_journal::{self, CHUNK, Guarded, MAX_SEALS, Measured, Unfit};
 use alloc::{rc::Rc, string::String, vec, vec::Vec};
 use core::{cell::RefCell, fmt};
 use stela_drivers::block::{BlockDevice, BlockError, Identity};
 use stela_formats::{
-    apfs::{self, kept::Layout},
+    apfs::{self, Container, kept::Layout, space::Used},
     builds,
     payload::{ReadAt, gpt::Guid},
+    preboot,
 };
 
 /// Why an update did not start, or did not pass.
@@ -137,6 +138,76 @@ fn containers(layout: &Layout) -> Vec<u64> {
         .collect()
 }
 
+/// The free blocks of each container of the disk, by the container's byte
+/// range on it: a chunk wholly inside a container's free blocks holds
+/// nothing the old system needs, so the journal does not save it.
+pub struct FreeSpace(Vec<(u64, u64, Used)>);
+
+impl FreeSpace {
+    fn read(device: &mut dyn BlockDevice, layout: &Layout, bytes: u64) -> Result<Self, Refused> {
+        let mut free = Vec::new();
+        for start in containers(layout) {
+            let mut view = View { device, bytes };
+            let used = Container::open(&mut view, start)
+                .and_then(|mut container| container.used_blocks())
+                .map_err(|error| Refused::Unreadable(alloc::format!("{error}")))?;
+            let end = start + used.blocks * u64::from(used.block_size);
+            free.push((start, end, used));
+        }
+        Ok(Self(free))
+    }
+
+    /// Whether disk chunk `chunk` holds nothing in use.
+    pub fn unneeded(&self, chunk: u64) -> bool {
+        let (start, end) = (chunk * CHUNK as u64, (chunk + 1) * CHUNK as u64);
+        self.0.iter().any(|(first, last, used)| {
+            *first <= start && end <= *last && used.free(start - first, end - first)
+        })
+    }
+}
+
+/// The build of the one installed macOS on the first `bytes` bytes of
+/// `device`: its Preboot volume's `SystemVersion.plist`, the Cryptex1 copy
+/// first, as the loader reads it.
+pub fn installed_build(device: &mut dyn BlockDevice, bytes: u64) -> Result<String, Refused> {
+    let unreadable = |error: &dyn fmt::Display| Refused::Unreadable(alloc::format!("{error}"));
+    let layout = layout(device, bytes)?;
+    let group = layout.updatable().map_err(Refused::Disk)?;
+    let group = apfs::uuid_text(&group);
+    let mut view = View { device, bytes };
+    for start in apfs::containers(&mut view).map_err(|error| unreadable(&error))? {
+        let mut container =
+            Container::open(&mut view, start).map_err(|error| unreadable(&error))?;
+        let Ok(preboot) = container.volume_with_role(apfs::volume::APFS_VOL_ROLE_PREBOOT) else {
+            continue;
+        };
+        for path in [preboot::CRYPTEX_SYSTEM_VERSION, preboot::SYSTEM_VERSION] {
+            let path = alloc::format!("{group}/{path}");
+            let device = &mut container.device;
+            let Ok(inode) = preboot.lookup(device, &path, true) else {
+                continue;
+            };
+            let bytes = preboot
+                .read(device, &inode)
+                .map_err(|error| unreadable(&error))?;
+            let text = core::str::from_utf8(&bytes).unwrap_or_default();
+            if let Some(build) = plist_value(text, "ProductBuildVersion") {
+                return Ok(build);
+            }
+        }
+    }
+    Err(Refused::Disk(String::from(
+        "the installed macOS names no build on its Preboot volume",
+    )))
+}
+
+/// The `<string>` after `<key>key</key>` in an XML property list.
+fn plist_value(text: &str, key: &str) -> Option<String> {
+    let after = text.split(&alloc::format!("<key>{key}</key>")).nth(1)?;
+    let value = after.trim_start().strip_prefix("<string>")?;
+    Some(String::from(value.split("</string>").next()?.trim()))
+}
+
 /// Whether `layout`'s installed macOS `from` may be updated to `to`.
 fn allowed(layout: &Layout, from: &str, to: &str) -> Result<(), Refused> {
     layout.updatable().map_err(Refused::Disk)?;
@@ -175,13 +246,8 @@ pub struct Update<D, T> {
 
 impl<D: BlockDevice, T: BlockDevice> Update<D, T> {
     /// Check everything that can refuse the update, then start the journal.
-    /// `unneeded` is [`Guarded::start`]'s.
-    pub fn begin(
-        mut device: D,
-        target: T,
-        plan: &Plan,
-        unneeded: impl FnMut(u64) -> bool,
-    ) -> Result<Self, Refused> {
+    /// Chunks wholly in a container's free space are not saved ([`FreeSpace`]).
+    pub fn begin(mut device: D, target: T, plan: &Plan) -> Result<Self, Refused> {
         if !plan.state_inside {
             return Err(Refused::StateElsewhere);
         }
@@ -198,8 +264,11 @@ impl<D: BlockDevice, T: BlockDevice> Update<D, T> {
             plan.speed,
         )
         .map_err(Refused::Unfit)?;
-        let guarded =
-            Guarded::start(device, target, plan.id, &seals, unneeded).map_err(Refused::Journal)?;
+        let free = FreeSpace::read(&mut device, &before, plan.disk_bytes)?;
+        let guarded = Guarded::start(device, target, plan.id, &seals, |chunk| {
+            free.unneeded(chunk)
+        })
+        .map_err(Refused::Journal)?;
         Ok(Self {
             guarded: Rc::new(RefCell::new(guarded)),
             before,
@@ -237,6 +306,36 @@ impl<D: BlockDevice, T: BlockDevice> Update<D, T> {
         let after = layout(&mut *guarded, self.disk_bytes)?;
         passed(&self.before, &after)?;
         guarded.updated().map_err(Refused::Journal)
+    }
+}
+
+/// The new system's first start under the journal ([`Guarded::resume_trial`]).
+pub struct Trial<D, T> {
+    guarded: Rc<RefCell<Guarded<D, T>>>,
+}
+
+impl<D: BlockDevice, T: BlockDevice> Trial<D, T> {
+    pub fn resume(device: D, target: T) -> Result<Self, Refused> {
+        let guarded = Guarded::resume_trial(device, target).map_err(Refused::Journal)?;
+        Ok(Self {
+            guarded: Rc::new(RefCell::new(guarded)),
+        })
+    }
+
+    pub fn device(&self) -> Device<D, T> {
+        Device {
+            identity: self.guarded.borrow().identity().clone(),
+            guarded: self.guarded.clone(),
+        }
+    }
+
+    pub fn unplugged(&self) {
+        self.guarded.borrow_mut().unplugged();
+    }
+
+    /// The new system shut down or restarted by itself: keep it.
+    pub fn commit(&self) -> Result<(), Refused> {
+        self.guarded.borrow_mut().commit().map_err(Refused::Journal)
     }
 }
 
@@ -382,7 +481,7 @@ mod tests {
                 },
                 chunks: 1,
             };
-            let refused = Update::begin(Lent::of(&disk), Lent::of(&stick), &plan, |_| false)
+            let refused = Update::begin(Lent::of(&disk), Lent::of(&stick), &plan)
                 .err()
                 .unwrap();
             assert_eq!(refused == Refused::StateElsewhere, !state_inside);
@@ -409,6 +508,18 @@ mod tests {
             assert!(read == want[at..at + length], "{at}");
         }
         assert!(view.read_at(bytes - 1, &mut [0; 2]).is_err());
+    }
+
+    #[test]
+    fn the_installed_build_is_read_from_the_system_version_property_list() {
+        let text = "<plist><dict><key>ProductBuildVersion</key>\n\t<string>26B123</string>\
+                    <key>ProductVersion</key><string>27.2</string></dict></plist>";
+        assert_eq!(
+            plist_value(text, "ProductBuildVersion").as_deref(),
+            Some("26B123")
+        );
+        assert_eq!(plist_value(text, "ProductVersion").as_deref(), Some("27.2"));
+        assert_eq!(plist_value(text, "Missing"), None);
     }
 
     /// A disk the test still sees after it was given away.

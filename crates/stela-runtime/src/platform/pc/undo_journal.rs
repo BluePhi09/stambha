@@ -801,6 +801,60 @@ fn finish_commit<T: BlockDevice>(
     journal.put_head(|head| head.state = State::Committed)
 }
 
+/// The sealed blocks of the unfinished journal on `target`, by byte offset,
+/// with what the guest last wrote there: what a reader of the disk is served
+/// in place of the marker (the new system's trial reads its boot files so).
+/// Empty without a journal or with a finished one.
+pub fn sealed(target: &mut dyn BlockDevice) -> Result<Vec<(u64, [u8; UNIT])>> {
+    Ok(match newest(target)? {
+        Some(head) if !head.state.finished() => {
+            head.seals.iter().map(|seal| (seal.at, seal.new)).collect()
+        }
+        _ => Vec::new(),
+    })
+}
+
+/// A disk read through its sealed blocks ([`sealed`]); its writes are
+/// refused, as only the journal may change a guarded disk.
+pub struct Unsealed<D> {
+    disk: D,
+    seals: Vec<(u64, [u8; UNIT])>,
+    identity: Identity,
+}
+
+impl<D: BlockDevice> Unsealed<D> {
+    pub fn new(disk: D, seals: Vec<(u64, [u8; UNIT])>) -> Self {
+        let mut identity = disk.identity().clone();
+        identity.read_only = true;
+        Self {
+            disk,
+            seals,
+            identity,
+        }
+    }
+}
+
+impl<D: BlockDevice> BlockDevice for Unsealed<D> {
+    fn identity(&self) -> &Identity {
+        &self.identity
+    }
+
+    fn read(&mut self, lba: u64, buffer: &mut [u8]) -> Result<(), BlockError> {
+        self.disk.read(lba, buffer)?;
+        let at = lba * u64::from(self.identity.block_size);
+        for (seal, new) in &self.seals {
+            if let Some((inside, offset, length)) = overlap(*seal, at, buffer.len()) {
+                buffer[offset..offset + length].copy_from_slice(&new[inside..inside + length]);
+            }
+        }
+        Ok(())
+    }
+
+    fn write(&mut self, _: u64, _: &[u8]) -> Result<(), BlockError> {
+        Err(BlockError::ReadOnly)
+    }
+}
+
 /// What a start found in the journal and did about it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
