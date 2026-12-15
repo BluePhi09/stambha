@@ -486,6 +486,9 @@ pub struct Calibrate8852b<'a> {
     pub gain_comp: Option<[[i8; 5]; 2]>,
     /// The mailbox counters, as the download left them or a later message.
     pub h2creg: &'a mut H2cReg,
+    /// Set to [`rfk_8852b::dpk_init`]'s answer (the DPD backoff moved to
+    /// the BB), which the per-channel DPK's `dpk_gs` follows.
+    pub dpk_backoff_moved: &'a mut bool,
 }
 
 /// The chip [`calibrate_variant`] runs for, with the RTL8852BE's own inputs.
@@ -546,8 +549,9 @@ pub fn calibrate_variant<I: AxIo + ?Sized>(
         bb::init_rf_nctl_variant(io, Variant::Rtl8852B, &t.nctl, efuse.rfe_type, cv)
             .map_err(after_coex("nctl init"))?;
     let h2creg = b.h2creg;
+    let backoff_moved = b.dpk_backoff_moved;
     let mut rfk_init = || -> Result<_, AxError> {
-        rfk_8852b::dpk_init(io)?;
+        *backoff_moved = rfk_8852b::dpk_init(io)?;
         let rck = rfk_8852b::rck(io)?;
         let dack = rfk_8852b::dack(io)?;
         let rx_mode_timed_out = rfk_8852b::rx_dck(io, h2creg)?;

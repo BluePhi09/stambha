@@ -383,10 +383,12 @@ fn rtl8852b_calibration_runs_its_own_steps_and_reports() {
     m.set_rf(0, 0x42, 0x3C);
     m.set_rf(1, 0x42, 0x40);
     let mut h2creg = H2cReg::after_download();
+    let mut backoff = false;
     let chip = CalibrateChip::Rtl8852B(Calibrate8852b {
         rx_gain: &rx_gain,
         gain_comp: None,
         h2creg: &mut h2creg,
+        dpk_backoff_moved: &mut backoff,
     });
     let (report, bases) = calibrate_variant(&mut m, &t, &efuse, 1, chip).unwrap();
     assert_eq!(bases, [-16, 5]);
@@ -444,10 +446,12 @@ fn rtl8852b_calibration_failures_name_their_step_with_coex_up() {
     // A firmware that answers SCH_TX_EN with a PHY_CAP reply.
     let mut m = calibration_model(0x0103);
     let mut h2creg = H2cReg::after_download();
+    let mut backoff = false;
     let chip = CalibrateChip::Rtl8852B(Calibrate8852b {
         rx_gain: &rx_gain,
         gain_comp: None,
         h2creg: &mut h2creg,
+        dpk_backoff_moved: &mut backoff,
     });
     assert_eq!(
         calibrate_variant(&mut m, &t, &efuse, 1, chip),
@@ -465,10 +469,12 @@ fn rtl8852b_calibration_failures_name_their_step_with_coex_up() {
     let t = phy_tables(&b, 0).unwrap();
     let mut m = calibration_model(0x0104);
     let mut h2creg = H2cReg::after_download();
+    let mut backoff = false;
     let chip = CalibrateChip::Rtl8852B(Calibrate8852b {
         rx_gain: &rx_gain,
         gain_comp: None,
         h2creg: &mut h2creg,
+        dpk_backoff_moved: &mut backoff,
     });
     let err = calibrate_variant(&mut m, &t, &efuse, 1, chip).unwrap_err();
     assert_eq!(err.step, "phy tables");
@@ -495,10 +501,12 @@ fn real_8852b_fw_2_calibrates_with_its_own_nctl_table() {
     };
     let mut m = calibration_model(0x0104);
     let mut h2creg = H2cReg::after_download();
+    let mut backoff = false;
     let chip = CalibrateChip::Rtl8852B(Calibrate8852b {
         rx_gain: &rx_gain,
         gain_comp: None,
         h2creg: &mut h2creg,
+        dpk_backoff_moved: &mut backoff,
     });
     let (report, _) = calibrate_variant(&mut m, &t, &efuse, 1, chip).unwrap();
     assert!(!report.nctl_timed_out);

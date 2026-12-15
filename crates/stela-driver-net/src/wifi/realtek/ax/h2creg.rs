@@ -187,6 +187,23 @@ pub fn stop_sch_tx<I: AxIo + ?Sized>(io: &mut I, regs: &mut H2cReg) -> Result<u1
     Ok(tx_en)
 }
 
+/// [`stop_sch_tx`]'s same accesses, for a caller that goes on after a
+/// failure as Linux's per-channel calibrations do: `tx_en` when its read
+/// succeeded (`None` and that error otherwise, nothing asked), and how the
+/// firmware's clearing went.
+pub fn stop_sch_tx_reporting<I: AxIo + ?Sized>(
+    io: &mut I,
+    regs: &mut H2cReg,
+) -> (Option<u16>, Result<(), AxError>) {
+    match io.read16(R_AX_CTN_TXEN) {
+        Ok(tx_en) => (
+            Some(tx_en),
+            set_sch_tx_en(io, regs, 0, B_AX_CTN_TXEN_ALL_MASK),
+        ),
+        Err(error) => (None, Err(error)),
+    }
+}
+
 /// `rtw89_mac_resume_sch_tx(MAC_0, tx_en)`: ask the firmware to restore
 /// every TX enable to `tx_en`.
 pub fn resume_sch_tx<I: AxIo + ?Sized>(

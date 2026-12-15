@@ -103,6 +103,10 @@ pub const H2C_FUNC_OUTSRC_RA_MACIDCFG: u8 = 0;
 /// `H2C_CL_OUTSRC_RF_REG_A` and `_B` (`fw.h:4890-4891`).
 pub const H2C_CL_OUTSRC_RF_REG_A: u8 = 8;
 pub const H2C_CL_OUTSRC_RF_REG_B: u8 = 9;
+/// `H2C_CL_OUTSRC_RF_FW_NOTIFY` and `H2C_FUNC_OUTSRC_RF_GET_MCCCH`
+/// (`fw.h:4892-4893`).
+pub const H2C_CL_OUTSRC_RF_FW_NOTIFY: u8 = 0xA;
+pub const H2C_FUNC_OUTSRC_RF_GET_MCCCH: u8 = 0x2;
 
 /// `fw.c:5321`: the OFLD_CFG payload.
 pub const OFLD_CFG: [u8; 8] = [0x09, 0, 0, 0, 0x5E, 0, 0, 0];
@@ -329,6 +333,26 @@ impl H2c {
         };
         let payload = le_words(words);
         self.packet(H2C_CAT_OUTSRC, class, page, false, &payload)
+    }
+
+    /// `rtw89_fw_h2c_rf_ntfy_mcc` (`fw.c:8123-8180`) as an RTL8852BE's
+    /// `rtw8852b_rfk_channel` sends it with one channel context: OUTSRC /
+    /// RF_FW_NOTIFY / RF_GET_MCCCH, rack 0, dack 0, the 20-byte
+    /// `rtw89_fw_h2c_rf_get_mccch` (`fw.h:4911-4917`; the RTL8852B's firmware
+    /// has no `RFK_NTFY_MCC_V0`): `ch_0_0` and `ch_0_1` `rfk_mcc.ch[0]`,
+    /// `ch_1_0` and `ch_1_1` `ch[1]`, `current_channel` `ch[table_idx]`.
+    /// With one channel context `rtw8852b_mcc_get_ch_info` always picks
+    /// entry 0 (`rtw89_rfk_chan_lookup` finds it or replaces it), so `ch[0]`
+    /// is `channel` and `ch[1]` stays 0, as `rtw8852b_rfk_init` cleared it.
+    pub fn rf_ntfy_mcc(&mut self, channel: u8) -> (u8, Vec<u8>) {
+        let ch = u32::from(channel);
+        self.packet(
+            H2C_CAT_OUTSRC,
+            H2C_CL_OUTSRC_RF_FW_NOTIFY,
+            H2C_FUNC_OUTSRC_RF_GET_MCCCH,
+            false,
+            &le_words(&[ch, ch, 0, 0, ch]),
+        )
     }
 
     /// `rtw89_fw_h2c_fw_log(false)`: MAC / FW_INFO / LOG_CFG, rack 0,

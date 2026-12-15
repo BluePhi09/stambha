@@ -581,6 +581,36 @@ pub unsafe fn set_bssid<I: AxIo + ?Sized>(
     dig.suspend_variant(io, session.rings().variant())
 }
 
+/// What [`set_bssid_then`] runs between the address CAM and DIG's suspend:
+/// the window, the command session and the sink of what its sends drain.
+pub type StaAddHook<'s, I> =
+    dyn FnMut(&mut I, &mut Session<'_>, &mut dyn FnMut(Event<'_>)) -> Result<(), AxError> + 's;
+
+/// [`set_bssid`] with `rfk_channel` run where `rtw89_core_sta_link_add`
+/// runs `rtw89_chip_rfk_channel` (core.c:5763-5765): after the address CAM,
+/// before DIG's suspend. The RTL8852BE's station takes it
+/// (`rtw8852b_rfk_channel`); the RTL8852CE's runs [`set_bssid`] unchanged.
+///
+/// # Safety
+/// As [`set_bssid`].
+pub unsafe fn set_bssid_then<I: AxIo + ?Sized>(
+    io: &mut I,
+    session: &mut Session<'_>,
+    mac: [u8; 6],
+    bssid: [u8; 6],
+    dig: &mut Dig,
+    sink: &mut dyn FnMut(Event<'_>),
+    rfk_channel: &mut StaAddHook<'_, I>,
+) -> Result<(), AxError> {
+    let packet = session
+        .h2c
+        .addr_cam_with(&AddrCam::with_bssid(mac, bssid), MAC_ID, PORT);
+    // SAFETY: the caller's contract is `send`'s, word for word.
+    unsafe { session.send(io, packet, sink) }?;
+    rfk_channel(io, session, sink)?;
+    dig.suspend_variant(io, session.rings().variant())
+}
+
 /// The association (M3 spec S10; see the module documentation), in Linux's
 /// order: the EDCA parameters of [`AssocInputs::params`] with the long
 /// slot; the CMAC table, join info connected, the address CAM with the AID,

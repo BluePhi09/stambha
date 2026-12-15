@@ -960,3 +960,23 @@ fn rtl8852b_ba_cam_is_bacam_v0() {
         H2c::at(0).ba_cam(3, 5, 0xFFF, 65, 7, true)
     );
 }
+
+#[test]
+fn rf_ntfy_mcc_carries_the_channel_in_entry_0() {
+    use crate::wifi::realtek::ax::variant::Variant;
+    let mut h = H2c::after_download_variant(Variant::Rtl8852B);
+    h.packet(1, 9, 0x14, false, &[]);
+    let (seq, p) = h.rf_ntfy_mcc(36);
+    assert_eq!(seq, 1);
+    let at = p.len() - 28;
+    let word = |i: usize| u32::from_le_bytes(p[at + 4 * i..at + 4 * i + 4].try_into().unwrap());
+    // OUTSRC (2) | RF_FW_NOTIFY (0xA) << 2 | RF_GET_MCCCH (2) << 8 | seq << 24.
+    assert_eq!(word(0), 2 | (0xA << 2) | (2 << 8) | (1 << 24));
+    // 28 bytes in all, no REC_ACK (seq 1) and no DONE_ACK.
+    assert_eq!(word(1), 28);
+    // ch_0_0, ch_0_1, ch_1_0, ch_1_1, current_channel.
+    assert_eq!(
+        [word(2), word(3), word(4), word(5), word(6)],
+        [36, 36, 0, 0, 36]
+    );
+}

@@ -55,6 +55,7 @@ use super::phy::{self, Calibrate8852b, CalibrateChip, PhyReport, RfkReport};
 use super::radio::RfAt;
 use super::regd::{self, Regds};
 use super::rf::{RFREG_MASK, read_rf};
+use super::rfk_8852b::{Rfk8852b, Tssi, TssiEfuse, TssiGain, TxpwrTrk};
 use super::scan::{self, ScanReport};
 use super::txpwr_tables::{self, TxPowerTables};
 use super::variant::{PowerInputs, Variant};
@@ -654,6 +655,9 @@ pub(super) struct Calibrated {
     /// them, for the RTL8852BE's channel switches; untouched on the
     /// RTL8852CE.
     pub h2creg: H2cReg,
+    /// The RTL8852BE's per-channel calibration state (IQK, DPK, TSSI) as
+    /// `rtw8852b_rfk_init` left it; `None` on the RTL8852CE, which runs none.
+    pub rfk: Option<Rfk8852b>,
 }
 
 /// [`bring_up`]'s steps before `rtw89_leave_ips` (its "phy tables" check
@@ -881,6 +885,10 @@ struct Started {
     tables: TxPowerTables,
     /// Their regulatory index, and the alpha2 it was found by.
     regds: (Regds, [u8; 2]),
+    /// The RTL8852BE's efuse TSSI data and the file's TX power tracking
+    /// table (`rtw8852bx_efuse_parsing_tssi`, the TXPWR_TRK element);
+    /// `None` on the RTL8852CE.
+    tssi: Option<(TssiEfuse, TxpwrTrk)>,
 }
 
 /// `rtw89_chip_efuse_info_setup` (`core.c:7274`) through the phycap map:
@@ -925,22 +933,31 @@ unsafe fn init_mac<I: AxIo + ?Sized>(
     // the efuse map does (core.c:7297-7299): its own DDV dump of physical
     // 0x590..0x5F0, then rtw8852c_read_phycap's trims; rtw8852c_read_efuse's
     // RFE type and crystal cap come from the logical map.
-    let (phy_efuse, power_k_valid, gain_comp) = match variant {
+    let (phy_efuse, power_k_valid, gain_comp, tssi) = match variant {
         Variant::Rtl8852C => {
             let window = efuse::phycap(io).map_err(at("phycap"))?;
             (
                 efuse::phy_efuse(&logical, &window).map_err(at("efuse"))?,
                 false,
                 None,
+                None,
             )
         }
         Variant::Rtl8852B => {
             let window = efuse::phycap_8852b(io).map_err(at("phycap"))?;
             let e = efuse::phy_efuse_8852b(&logical, &window).map_err(at("efuse"))?;
+            // rtw8852bx_efuse_parsing_tssi on the same logical map, the
+            // phycap TSSI trims, and rtw89_fw_recognize_elements' TXPWR_TRK
+            // (aid 0 on AX).
+            let tssi = (
+                TssiEfuse::from_logical(&logical, e.tssi_trim),
+                TxpwrTrk::from_firmware(firmware.file, 0),
+            );
             (
                 e.phy,
                 e.power_k_valid,
                 e.gain_comp_valid.then_some(e.gain_comp),
+                Some(tssi),
             )
         }
     };
@@ -988,6 +1005,7 @@ unsafe fn init_mac<I: AxIo + ?Sized>(
         gain_comp,
         tables,
         regds,
+        tssi,
     })
 }
 
@@ -1048,12 +1066,14 @@ unsafe fn acknowledge<I: AxIo + ?Sized>(
     // switches' scheduler pauses go on from where it left the counters
     // (`Calibrated::h2creg`).
     let mut h2creg = H2cReg::after_download();
+    let mut backoff_moved = false;
     let chip = match rings.variant() {
         Variant::Rtl8852C => CalibrateChip::Rtl8852C,
         Variant::Rtl8852B => CalibrateChip::Rtl8852B(Calibrate8852b {
             rx_gain: &started.rx_gain,
             gain_comp: started.gain_comp,
             h2creg: &mut h2creg,
+            dpk_backoff_moved: &mut backoff_moved,
         }),
     };
     let calibrated = phy::calibrate_variant(io, tables, &started.efuse, started.cut, chip);
@@ -1096,6 +1116,17 @@ unsafe fn acknowledge<I: AxIo + ?Sized>(
         rssi_base: offset_base[1],
         gain_comp: started.gain_comp,
         h2creg,
+        // rtw8852b_rfk_init's state for the per-channel calibrations; the
+        // TSSI's RX path control takes the same gain offset inputs as the
+        // channel switch.
+        rfk: started.tssi.map(|(efuse, trk)| {
+            let gain = TssiGain {
+                rx_gain: started.rx_gain,
+                gain_comp: started.gain_comp,
+                bases: offset_base,
+            };
+            Rfk8852b::new(backoff_moved, Tssi::new(efuse, trk, gain), started.cut)
+        }),
     };
     (Ok(calibrated), true)
 }

@@ -48,14 +48,12 @@
 //! returns whether it timed out.
 //!
 //! Where Linux ignores a failed scheduler pause or CMAC check, this fails,
-//! as the RTL8852C's switch does. Not ported: the band notify after the
-//! switch, `rtw8852b_rfk_band_changed`, which runs `rtw8852b_tssi_scan`
-//! (rtw8852b_rfk.c:3856-3892) whatever the TSSI mode, unlike the RTL8852C's
-//! (`rtw8852c_tssi_scan` returns outside TSSI mode); and
-//! `rtw8852b_rfk_channel` (rtw8852b.c:712-729): its RX DCK, IQK, TSSI and DPK
-//! run per channel in Linux, none here, as none runs on the RTL8852CE, which
-//! works without them. This module grants no DBCC, no PHY 1, no 6 GHz and no
-//! 40 or 80 MHz channel, and transmits nothing.
+//! as the RTL8852C's switch does. The band notify after the switch,
+//! `rtw8852b_rfk_band_changed` (`rtw8852b_tssi_scan`, which runs whatever
+//! the TSSI mode, unlike the RTL8852C's), and `rtw8852b_rfk_channel` are the
+//! live chip's ([`super::rfk_8852b::band_switched`],
+//! [`super::rfk_8852b::rfk_channel`]). This module grants no DBCC, no PHY 1,
+//! no 6 GHz and no 40 or 80 MHz channel, and transmits nothing.
 use super::bb::{self, BbGain};
 use super::chan::{Chan, HwBand, Subband};
 use super::channel::{ChannelError, ChannelInputs, TxPower, check_chan};

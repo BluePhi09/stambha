@@ -9,7 +9,7 @@ const F: u32 = 0xFFFFF;
 /// An RTL8852B model: SWSI, the CMAC on, an LTE window that is always
 /// ready (for the coex RFK notify) and a firmware that empties the H2C
 /// mailbox and answers TX_PAUSE_RPT at every trigger.
-fn model() -> RegisterModel {
+pub(super) fn model() -> RegisterModel {
     let mut m = RegisterModel::new();
     m.emulate_rf();
     m.set32(0xC000, 0x4000_0000);
@@ -30,14 +30,14 @@ fn model() -> RegisterModel {
 }
 
 /// Only the decoded SWSI accesses.
-fn rf_only(m: &RegisterModel) -> Vec<Op> {
+pub(super) fn rf_only(m: &RegisterModel) -> Vec<Op> {
     m.rf_ops()
         .into_iter()
         .filter(|op| matches!(op, Op::RfW(..) | Op::RfR(..)))
         .collect()
 }
 
-fn table(want: &mut Expect, steps: &[Step]) {
+pub(super) fn table(want: &mut Expect, steps: &[Step]) {
     for &step in steps {
         match step {
             Wm(addr, mask, v) => want.bb(addr, mask, v),
@@ -153,7 +153,7 @@ fn dack_model() -> (RegisterModel, Expect) {
 
 /// The coex RFK START and STOP on a fresh model, as `rfk_notify_variant`
 /// writes them (their own trace is pinned in `coex`).
-fn notify_ops() -> (Vec<Op>, Vec<Op>) {
+pub(super) fn notify_ops() -> (Vec<Op>, Vec<Op>) {
     let mut m = model();
     coex::rfk_notify_variant(&mut m, Variant::Rtl8852B, true).unwrap();
     let start = m.mmio_rf_ops();
@@ -518,4 +518,134 @@ fn rx_dck_samples_once_per_path_before_any_write() {
     // RR_DCK_LV is left high on both paths, as Linux leaves it.
     assert_eq!(m.get_rf(0, 0x92) & 0x3, 0x3);
     assert_eq!(m.get_rf(1, 0x92) & 0x3, 0x3);
+}
+
+/// The per-channel state `rtw8852b_rfk_init` leaves, with an unprogrammed
+/// efuse's TSSI data and Linux's built-in tracking table.
+fn rfk_state() -> Rfk8852b {
+    use crate::wifi::realtek::ax::efuse::RxGain;
+    let gain = TssiGain {
+        rx_gain: RxGain {
+            valid: false,
+            offset: [[0; 13]; 2],
+        },
+        gain_comp: None,
+        bases: [0, 0],
+    };
+    let tssi = Tssi::new(TssiEfuse::default(), TxpwrTrk::built_in(), gain);
+    Rfk8852b::new(false, tssi, 1)
+}
+
+/// `model()` with the NCTL one-shots done (0xBFF8 = 0x55).
+fn channel_model() -> RegisterModel {
+    let mut m = model();
+    m.set32(0x1BFF8, 0x55);
+    m
+}
+
+#[test]
+fn rx_dck_channel_outside_tssi_mode_is_the_init_rx_dck() {
+    let mut init = model();
+    let mut regs = H2cReg::after_download();
+    rx_dck(&mut init, &mut regs).unwrap();
+    let mut chan = model();
+    let mut regs = H2cReg::after_download();
+    let got = rx_dck_channel(&mut chan, &mut regs, [false; 2]).unwrap();
+    assert_eq!(got, RxDckChannel::default());
+    assert_eq!(chan.trace, init.trace);
+}
+
+#[test]
+fn rx_dck_channel_holds_each_tssi_path_s_tracking() {
+    let mut m = model();
+    let mut regs = H2cReg::after_download();
+    rx_dck_channel(&mut m, &mut regs, [true, true]).unwrap();
+    let ops = m.mmio_rf_ops();
+    for (p, trk) in [(0u8, 0x15818u32), (1, 0x17818)] {
+        // Right after the RR_DCK_FINE read: the tracking on.
+        let at = ops.iter().position(|op| *op == Op::RfR(p, 0x92)).unwrap();
+        assert_eq!(ops[at + 2..at + 4], [Op::R32(trk), Op::W32(trk, 1 << 30)]);
+        // Right after RF 0x05 is restored: the tracking off.
+        let at = ops
+            .iter()
+            .rposition(|op| matches!(op, Op::RfW(q, 0x05, 0xFFFFF, _) if *q == p))
+            .unwrap();
+        assert_eq!(ops[at + 1..at + 3], [Op::R32(trk), Op::W32(trk, 0)]);
+    }
+}
+
+#[test]
+fn band_switched_runs_the_tssi_scan_on_the_first_switch_and_band_changes() {
+    let g1 = Chan::new20(HwBand::G2, 1).unwrap();
+    let mut m = channel_model();
+    let mut state = rfk_state();
+    band_switched(&mut m, &mut state, &g1);
+    let mut direct = channel_model();
+    let mut tssi = rfk_state().tssi;
+    tssi::tssi_scan(&mut direct, &mut tssi, &g1).unwrap();
+    assert_eq!(m.trace, direct.trace);
+    assert_eq!(state.tssi_mode(), [true, true]);
+    // The same band again: nothing.
+    let n = m.trace.len();
+    band_switched(&mut m, &mut state, &Chan::new20(HwBand::G2, 11).unwrap());
+    assert_eq!(m.trace.len(), n);
+    // 5 GHz: the scan again.
+    band_switched(&mut m, &mut state, &Chan::new20(HwBand::G5, 36).unwrap());
+    assert!(m.trace.len() > n);
+    assert_eq!(state.tssi_error, None);
+}
+
+#[test]
+fn rfk_channel_runs_rx_dck_iqk_tssi_then_dpk_in_tssi_mode() {
+    let chan = Chan::new20(HwBand::G2, 6).unwrap();
+    let mut m = channel_model();
+    let mut state = rfk_state();
+    band_switched(&mut m, &mut state, &chan);
+    let mut regs = H2cReg::after_download();
+    let got = rfk_channel(&mut m, &mut regs, &mut state, &chan).unwrap();
+    assert_eq!(got.channel, 6);
+
+    // The same four calls, one after the other, on the same start.
+    let mut want = channel_model();
+    let mut s = rfk_state();
+    band_switched(&mut want, &mut s, &chan);
+    let mut r = H2cReg::after_download();
+    let mode = s.tssi_mode();
+    assert_eq!(mode, [true, true]);
+    let rx_dck = rx_dck_channel(&mut want, &mut r, mode).unwrap();
+    let iqk = iqk::iqk(&mut want, &mut r, &mut s.iqk, &chan).unwrap();
+    let tssi = tssi::tssi(&mut want, &mut r, &mut s.tssi, &chan).unwrap();
+    let dpk = dpk::dpk(&mut want, &mut r, &mut s.dpk, &chan, 1, s.tssi.mode()).unwrap();
+    assert_eq!(m.trace, want.trace);
+    assert_eq!(
+        got,
+        ChannelRfk {
+            channel: 6,
+            rx_dck,
+            iqk,
+            tssi,
+            dpk,
+        }
+    );
+    assert_eq!(regs, r);
+    assert_eq!(state.iqk.counts(), (2, 0));
+}
+
+#[test]
+fn a_failed_register_access_is_kept_and_the_coex_released() {
+    let chan = Chan::new20(HwBand::G2, 1).unwrap();
+    let mut m = channel_model();
+    // `_iqk_init`'s read of R_IQKINF fails, after the RX DCK ran.
+    m.fail_reads_of(0x19FE0);
+    let mut state = rfk_state();
+    let mut regs = H2cReg::after_download();
+    rfk_channel_kept(&mut m, &mut regs, &mut state, &chan);
+    assert_eq!(
+        state.last,
+        Some(Err(crate::wifi::realtek::ax::tests::model::READ_FAILED))
+    );
+    // The coex RFK STOP closes the trace.
+    let (_, stop) = notify_ops();
+    let ops = m.mmio_rf_ops();
+    assert_eq!(ops[ops.len() - stop.len()..], stop[..]);
 }

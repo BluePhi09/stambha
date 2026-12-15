@@ -787,9 +787,8 @@ pub(super) fn ended(status: u8) -> ScanEnd {
 /// On the session's RTL8852BE the same steps take its own registers: its
 /// `mit_addr` `R_AX_INT_MIT_RX`, its EDCCA level `R_SEG0R_EDCCA_LVL_V1` and
 /// its DIG registers ([`Dig::suspend_variant`]). Its `rfk_scan`
-/// (`rtw8852b_tssi_default_txagc`, rtw8852b_rfk.c, which starts TSSI when
-/// neither path is in TSSI mode) is not run, as the RTL8852CE's is not: no
-/// TSSI calibration is ported.
+/// (`rtw8852b_tssi_default_txagc`) is the live chip's
+/// ([`super::rfk_8852b::scan_notify`], [`super::live::Live::begin_scan`]).
 ///
 /// # Safety
 /// As [`passive`].

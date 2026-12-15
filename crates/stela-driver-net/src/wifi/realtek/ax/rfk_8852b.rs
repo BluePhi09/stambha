@@ -34,10 +34,25 @@
 //! `R_P0_TSSI_TRK` write) are memory only.
 //!
 //! Unlike the RTL8852C's [`super::rfk`], the RTL8852BE's DACK reloads
-//! nothing from its backups and its RX DCK has no offset recovery. Linux
-//! runs IQK, TSSI and DPK only per channel (`rtw8852b_rfk_channel`); none
-//! is here.
+//! nothing from its backups and its RX DCK has no offset recovery.
+//!
+//! Linux runs IQK, TSSI and DPK only per channel; so do these, from the live
+//! chip ([`super::live`]), with their state in [`Rfk8852b`]:
+//! - [`rfk_channel`] is `rtw8852b_rfk_channel` (rtw8852b.c:711-729), run
+//!   when a station starts joining: RX DCK again (with the paths in TSSI
+//!   mode holding their tracking), [`iqk`], [`tssi`] with its hardware TX
+//!   alignment, [`dpk`];
+//! - [`band_switched`] is `rtw8852b_rfk_band_changed`, the TSSI scan after
+//!   the first channel switch and after every one that changes the band;
+//! - [`scan_notify`] is `rtw8852b_wifi_scan_notify` around a firmware scan.
+//!
+//! Their failures are Linux's: a K that fails, a poll that times out or a
+//! mailbox that does not answer is reported and the next step runs; a
+//! failed register access stops the run and is kept, and the join goes on
+//! ([`rfk_channel_kept`]). `rtw8852b_dpk_track` is not ported: nothing here
+//! keeps the watchdog's averaged thermal.
 use super::bb;
+use super::chan::{Chan, HwBand};
 use super::coex;
 use super::elements::RfPath;
 use super::h2creg::{self, H2cReg};
@@ -92,6 +107,62 @@ fn parse<I: AxIo + ?Sized>(io: &mut I, table: &[Step]) -> Result<(), AxError> {
         }
     }
     Ok(())
+}
+
+/// `_wait_rx_mode(RF_AB)` (rtw8852b_rfk.c:1569-1585): on path A, then B,
+/// `read_poll_timeout_atomic(.., 2, 5000, ..)` until RF 0x00 [19:16] is not
+/// 2, TX. Returns whether each path's wait timed out (Linux only prints
+/// it).
+fn wait_rx_mode<I: AxIo + ?Sized>(io: &mut I) -> Result<[bool; 2], AxError> {
+    let mut timed_out = [false; 2];
+    for (out, path) in timed_out.iter_mut().zip([RfPath::A, RfPath::B]) {
+        *out = matches!(
+            poll_sample_atomic(
+                io,
+                2,
+                5000,
+                false,
+                |io| rf::read_rf(io, path, RR_MOD, RR_MOD_MASK),
+                |mode| mode != RF_MODE_TX,
+            )?,
+            Polled::Expired(_)
+        );
+    }
+    Ok(timed_out)
+}
+
+/// What a per-channel calibration's TX scheduler pauses and resumes met:
+/// the first failure of the firmware's register mailbox, which Linux
+/// ignores (`rtw89_chip_stop_sch_tx` and `_resume_sch_tx` return nothing
+/// its callers check), so the calibration goes on without it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Sch {
+    pub error: Option<AxError>,
+}
+
+impl Sch {
+    fn keep(&mut self, result: Result<(), AxError>) {
+        if let (None, Err(error)) = (self.error, result) {
+            self.error = Some(error);
+        }
+    }
+
+    /// `rtw89_chip_stop_sch_tx(.., RTW89_SCH_TX_SEL_ALL)` as Linux's per-channel
+    /// calibrations call it: [`h2creg::stop_sch_tx_reporting`], a failure
+    /// kept. Returns `tx_en` when its read succeeded, for [`Sch::resume`].
+    fn stop<I: AxIo + ?Sized>(&mut self, io: &mut I, regs: &mut H2cReg) -> Option<u16> {
+        let (tx_en, stopped) = h2creg::stop_sch_tx_reporting(io, regs);
+        self.keep(stopped);
+        tx_en
+    }
+
+    /// `rtw89_chip_resume_sch_tx(tx_en)`: nothing when the stop could not
+    /// read `tx_en`, a failure kept.
+    fn resume<I: AxIo + ?Sized>(&mut self, io: &mut I, regs: &mut H2cReg, tx_en: Option<u16>) {
+        if let Some(tx_en) = tx_en {
+            self.keep(h2creg::resume_sch_tx(io, regs, tx_en));
+        }
+    }
 }
 
 // rtw8852b_rfk_table.c:7-167.
@@ -592,37 +663,238 @@ pub fn dack<I: AxIo + ?Sized>(io: &mut I) -> Result<Dack, AxError> {
 pub fn rx_dck<I: AxIo + ?Sized>(io: &mut I, regs: &mut H2cReg) -> Result<[bool; 2], AxError> {
     coex::rfk_notify_variant(io, Variant::Rtl8852B, true)?;
     let tx_en = h2creg::stop_sch_tx(io, regs)?;
-    let mut timed_out = [false; 2];
-    for (out, path) in timed_out.iter_mut().zip([RfPath::A, RfPath::B]) {
-        *out = matches!(
-            poll_sample_atomic(
-                io,
-                2,
-                5000,
-                false,
-                |io| rf::read_rf(io, path, RR_MOD, RR_MOD_MASK),
-                |mode| mode != RF_MODE_TX,
-            )?,
-            Polled::Expired(_)
-        );
-    }
-    for path in [RfPath::A, RfPath::B] {
-        let reg5 = rf::read_rf(io, path, RR_RSV1, RFREG_MASK)?;
-        let dck_tune = rf::read_rf(io, path, RR_DCK, RR_DCK_FINE)?;
-        rf::write_rf(io, path, RR_RSV1, RR_RSV1_RST, 0)?;
-        rf::write_rf(io, path, RR_DCK, RR_DCK_FINE, 0)?;
-        rf::write_rf(io, path, RR_MOD, RR_MOD_MASK, RR_MOD_V_RX)?;
-        rf::write_rf(io, path, RR_DCK1, RR_DCK1_CLR, 0)?;
-        rf::write_rf(io, path, RR_DCK, RR_DCK_LV, 0)?;
-        rf::write_rf(io, path, RR_DCK, RR_DCK_LV, 1)?;
-        io.delay_us(1000);
-        rf::write_rf(io, path, RR_DCK, RR_DCK_FINE, dck_tune)?;
-        rf::write_rf(io, path, RR_RSV1, RFREG_MASK, reg5)?;
-    }
+    let timed_out = wait_rx_mode(io)?;
+    rx_dck_paths(io, [false; 2])?;
     h2creg::resume_sch_tx(io, regs, tx_en)?;
     coex::rfk_notify_variant(io, Variant::Rtl8852B, false)?;
     Ok(timed_out)
 }
+
+/// `R_P0_TSSI_TRK` with `B_P0_TSSI_TRK_EN` b30 (reg.h); path B's is
+/// `0x2000` above (`R_P0_TSSI_TRK + (path << 13)`).
+const R_P0_TSSI_TRK: u32 = 0x5818;
+const B_P0_TSSI_TRK_EN: u32 = 1 << 30;
+
+/// `_rx_dck` (rtw8852b_rfk.c:304-334) on path A, then B, with each path's
+/// TSSI tracking held (`B_P0_TSSI_TRK_EN` set, then cleared) around it when
+/// that path is in TSSI mode (`tssi_mode`, Linux's `is_tssi_mode`).
+fn rx_dck_paths<I: AxIo + ?Sized>(io: &mut I, tssi_mode: [bool; 2]) -> Result<(), AxError> {
+    for (i, path) in [RfPath::A, RfPath::B].into_iter().enumerate() {
+        let reg5 = rf::read_rf(io, path, RR_RSV1, RFREG_MASK)?;
+        let dck_tune = rf::read_rf(io, path, RR_DCK, RR_DCK_FINE)?;
+        let trk = R_P0_TSSI_TRK + ((i as u32) << 13);
+        if tssi_mode[i] {
+            bb::field32(io, trk, B_P0_TSSI_TRK_EN, 1)?;
+        }
+        rf::write_rf(io, path, RR_RSV1, RR_RSV1_RST, 0)?;
+        rf::write_rf(io, path, RR_DCK, RR_DCK_FINE, 0)?;
+        rf::write_rf(io, path, RR_MOD, RR_MOD_MASK, RR_MOD_V_RX)?;
+        set_rx_dck(io, path)?;
+        rf::write_rf(io, path, RR_DCK, RR_DCK_FINE, dck_tune)?;
+        rf::write_rf(io, path, RR_RSV1, RFREG_MASK, reg5)?;
+        if tssi_mode[i] {
+            bb::field32(io, trk, B_P0_TSSI_TRK_EN, 0)?;
+        }
+    }
+    Ok(())
+}
+
+/// `_set_rx_dck` (rtw8852b_rfk.c:295-302): `RR_DCK1_CLR` cleared, then
+/// `RR_DCK_LV` pulsed low and high with a 1 ms wait.
+fn set_rx_dck<I: AxIo + ?Sized>(io: &mut I, path: RfPath) -> Result<(), AxError> {
+    rf::write_rf(io, path, RR_DCK1, RR_DCK1_CLR, 0)?;
+    rf::write_rf(io, path, RR_DCK, RR_DCK_LV, 0)?;
+    rf::write_rf(io, path, RR_DCK, RR_DCK_LV, 1)?;
+    io.delay_us(1000);
+    Ok(())
+}
+
+/// What [`rx_dck_channel`] met.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RxDckChannel {
+    /// Each path's wait to leave TX mode timed out.
+    pub rx_mode_timed_out: [bool; 2],
+    pub sch: Sch,
+}
+
+/// `rtw8852b_rx_dck(PHY0)` as `rtw8852b_rfk_channel` runs it: [`rx_dck`]
+/// with the paths in TSSI mode holding their tracking around it, and a
+/// failed scheduler pause or resume kept in the report, not returned, as
+/// Linux goes on without it.
+fn rx_dck_channel<I: AxIo + ?Sized>(
+    io: &mut I,
+    regs: &mut H2cReg,
+    tssi_mode: [bool; 2],
+) -> Result<RxDckChannel, AxError> {
+    let mut sch = Sch::default();
+    coex::rfk_notify_variant(io, Variant::Rtl8852B, true)?;
+    let tx_en = sch.stop(io, regs);
+    let rx_mode_timed_out = wait_rx_mode(io)?;
+    rx_dck_paths(io, tssi_mode)?;
+    sch.resume(io, regs, tx_en);
+    coex::rfk_notify_variant(io, Variant::Rtl8852B, false)?;
+    Ok(RxDckChannel {
+        rx_mode_timed_out,
+        sch,
+    })
+}
+
+/// What an RTL8852BE keeps between its per-channel calibrations: the IQK,
+/// DPK and TSSI state of `rtwdev->iqk`, `->dpk`, `->tssi` and
+/// `->is_tssi_mode`, the band its last channel switch set (Linux's
+/// `chan_rcd->band_changed` and entity state, for
+/// `rtw8852b_rfk_band_changed`), the cut, and what the last runs met, for
+/// the chip's diagnostic line.
+#[derive(Clone, Debug)]
+pub struct Rfk8852b {
+    pub iqk: Iqk,
+    pub dpk: Dpk,
+    pub tssi: Tssi,
+    /// `hal.cv`.
+    cut: u8,
+    /// The band of the last channel switch; `None` before the first.
+    band: Option<HwBand>,
+    /// The last [`rfk_channel`], or its error.
+    pub last: Option<Result<ChannelRfk, AxError>>,
+    /// The first error of a band-changed TSSI or a scan notify, which Linux
+    /// would not have met (an I/O failure): kept, not returned.
+    pub tssi_error: Option<AxError>,
+}
+
+impl Rfk8852b {
+    /// The state `rtw8852b_rfk_init` leaves: `is_tssi_mode` off, the DPK's
+    /// `dpk_gs` from [`dpk_init`]'s answer (`backoff_moved`), the IQK not
+    /// yet initialised, `rfk_mcc` cleared.
+    pub fn new(backoff_moved: bool, tssi: Tssi, cut: u8) -> Self {
+        Self {
+            iqk: Iqk::default(),
+            dpk: Dpk::new(backoff_moved),
+            tssi,
+            cut,
+            band: None,
+            last: None,
+            tssi_error: None,
+        }
+    }
+
+    /// `is_tssi_mode[path]`.
+    pub fn tssi_mode(&self) -> [bool; 2] {
+        self.tssi.mode()
+    }
+}
+
+/// What one [`rfk_channel`] did, calibration by calibration.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ChannelRfk {
+    /// The channel calibrated.
+    pub channel: u8,
+    pub rx_dck: RxDckChannel,
+    pub iqk: IqkReport,
+    pub tssi: TssiReport,
+    pub dpk: DpkReport,
+}
+
+impl ChannelRfk {
+    /// The mailbox failure any calibration met, first first.
+    pub fn sch_error(&self) -> Option<AxError> {
+        self.rx_dck
+            .sch
+            .error
+            .or(self.iqk.sch.error)
+            .or(self.tssi.sch.error)
+            .or(self.dpk.sch.error)
+    }
+}
+
+/// `rtw8852b_rfk_channel` (rtw8852b.c:711-729) on `chan`, which
+/// `rtw89_core_sta_link_add` runs when a station starts joining
+/// (`rtw89_chip_rfk_channel`, core.c:5765): `rtw8852b_mcc_get_ch_info` and
+/// `rtw89_btc_ntfy_conn_rfk` (memory only), [`rx_dck_channel`] with the
+/// paths in TSSI mode holding their tracking, [`iqk::iqk`],
+/// `rtw89_btc_ntfy_preserve_bt_time(30)` (it sleeps only while a BT A2DP
+/// link exists, which this coex never tracks: nothing), [`tssi::tssi`] with
+/// its hardware TX alignment, the same preserve, [`dpk::dpk`] with the TSSI
+/// mode the TSSI left, then `conn_rfk` off. The caller sends the
+/// `rtw89_fw_h2c_rf_ntfy_mcc` that ends it ([`super::h2c::H2c::rf_ntfy_mcc`]).
+///
+/// Every calibration's own failures (a K that failed, a poll that timed out,
+/// a mailbox that did not answer) are in the report and the next one runs,
+/// as in Linux, where all of these return nothing. Only a register access
+/// that fails returns, at once; the caller keeps it as the run's result
+/// and the join goes on.
+pub fn rfk_channel<I: AxIo + ?Sized>(
+    io: &mut I,
+    regs: &mut H2cReg,
+    state: &mut Rfk8852b,
+    chan: &Chan,
+) -> Result<ChannelRfk, AxError> {
+    let rx_dck = rx_dck_channel(io, regs, state.tssi.mode())?;
+    let iqk = iqk::iqk(io, regs, &mut state.iqk, chan)?;
+    let tssi = tssi::tssi(io, regs, &mut state.tssi, chan)?;
+    let dpk = dpk::dpk(io, regs, &mut state.dpk, chan, state.cut, state.tssi.mode())?;
+    Ok(ChannelRfk {
+        channel: chan.channel,
+        rx_dck,
+        iqk,
+        tssi,
+        dpk,
+    })
+}
+
+/// [`rfk_channel`] as the join runs it: its result kept in
+/// [`Rfk8852b::last`]; after a failed register access the coex RFK STOP is
+/// tried (its own failure ignored), so the scoreboard does not keep
+/// saying WLRFK. Never fails.
+pub fn rfk_channel_kept<I: AxIo + ?Sized>(
+    io: &mut I,
+    regs: &mut H2cReg,
+    state: &mut Rfk8852b,
+    chan: &Chan,
+) {
+    let result = rfk_channel(io, regs, state, chan);
+    if result.is_err() {
+        let _ = coex::rfk_notify_variant(io, Variant::Rtl8852B, false);
+    }
+    state.last = Some(result);
+}
+
+/// After a channel switch to `chan`: `rtw8852b_rfk_band_changed`
+/// (rtw8852b.c:731-736), [`tssi::tssi_scan`], when `__rtw89_set_channel`
+/// runs it (core.c:590-593): on the first switch (the entity not yet
+/// active) and whenever the band changed. A failure is kept in
+/// [`Rfk8852b::tssi_error`], not returned.
+pub fn band_switched<I: AxIo + ?Sized>(io: &mut I, state: &mut Rfk8852b, chan: &Chan) {
+    if state.band == Some(chan.band) {
+        return;
+    }
+    state.band = Some(chan.band);
+    if let Err(error) = tssi::tssi_scan(io, &mut state.tssi, chan) {
+        state.tssi_error.get_or_insert(error);
+    }
+}
+
+/// `rtw89_chip_rfk_scan(start)`: `rtw8852b_wifi_scan_notify`
+/// ([`tssi::scan_notify`]) on the operating channel `chan`. A failure is
+/// kept in [`Rfk8852b::tssi_error`], not returned.
+pub fn scan_notify<I: AxIo + ?Sized>(
+    io: &mut I,
+    regs: &mut H2cReg,
+    state: &mut Rfk8852b,
+    chan: &Chan,
+    start: bool,
+) {
+    if let Err(error) = tssi::scan_notify(io, regs, &mut state.tssi, chan, start) {
+        state.tssi_error.get_or_insert(error);
+    }
+}
+
+mod dpk;
+mod iqk;
+mod tssi;
+
+pub use dpk::{Dpk, DpkReport};
+pub use iqk::{Iqk, IqkReport};
+pub use tssi::{Tssi, TssiEfuse, TssiGain, TssiReport, TxpwrTrk};
 
 #[cfg(test)]
 mod tests;
