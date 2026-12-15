@@ -2,9 +2,12 @@
 //! FullMAC station kept connected to the `--wifi` network, experimental: no
 //! such card has run here yet.
 //!
-//! The function is claimed as the other Wi-Fi functions are
-//! ([`super::claim_quiesced`]: a Function Level or Secondary Bus Reset
-//! before Bus Master), then BAR0 (the 32 KiB register window) and BAR2 (the
+//! The function is claimed with Bus Master sealed off until the chip is
+//! proven quiescent ([`claim`]): by a Function Level Reset, else a
+//! Secondary Bus Reset, as the other Wi-Fi functions are, else, where
+//! neither PCI reset is offered, by the chip's own ChipCommon watchdog
+//! reset with its ARM then held halted, as brcmfmac resets it (and as the
+//! RTL8852CE is quiesced through its own registers). Then BAR0 (the 32 KiB register window) and BAR2 (the
 //! chip's memory, brcmfmac's "BAR1") are mapped uncached, memory decoding
 //! and Bus Master are turned on with every interrupt off (the station is
 //! polled), and brcmfmac's bring-up runs: the chip recognised and reset
@@ -14,14 +17,16 @@
 //! Linux's 2 s ioctl wait. The keeper ([`Station`]) then runs its commands
 //! with every radio's 200 ms bound.
 use super::super::{Error, NativeServices, ServiceError};
-use super::{Claimed, Failure, Located, claim_quiesced, keep_error, map, unmastered, wifi_claim};
+use super::{Claimed, Failure, Located, keep_error, map, unmastered, wifi_claim};
 use crate::{
     Clock,
     bus::{
         dma::{DomainAllocator, memory::PageSource},
         mmio::{Mmio, owned::Mapping},
         pci::{
-            Address, ConfigSpace, Function, owned::OwnedConfig, requester::preparation::Attachment,
+            Address, Bar, ConfigError, ConfigSpace, Function,
+            owned::OwnedConfig,
+            requester::preparation::{Attachment, PreparingRequester},
         },
     },
     firmware::{Requirement, Target},
@@ -47,16 +52,45 @@ const BRING_UP_COMMAND_US: u64 = 2_000_000;
 /// BAR0's and BAR2's mappings, and the binding of its own domain.
 pub type Custody = (RefCell<Function<OwnedConfig>>, Mapping, Mapping, Attachment);
 
-/// The chip as the bring-up sees it: config space through the claimed
-/// function, BAR0 and BAR2 through their uncached mappings.
-pub struct Io {
-    custody: Rc<Custody>,
+/// Config space of the BCM4350's function: the claimed one, or the one
+/// still under preparation while its own reset quiesces it.
+pub trait ConfigAccess {
+    fn read32(&mut self, offset: u16) -> Result<u32, ConfigError>;
+    fn write32(&mut self, offset: u16, value: u32) -> Result<(), ConfigError>;
+}
+
+impl ConfigAccess for Rc<Custody> {
+    fn read32(&mut self, offset: u16) -> Result<u32, ConfigError> {
+        self.0.borrow_mut().config().read32(offset)
+    }
+    fn write32(&mut self, offset: u16, value: u32) -> Result<(), ConfigError> {
+        self.0.borrow_mut().config().write32(offset, value)
+    }
+}
+
+impl<C: ConfigSpace> ConfigAccess for &mut Function<C> {
+    fn read32(&mut self, offset: u16) -> Result<u32, ConfigError> {
+        self.config().read32(offset)
+    }
+    fn write32(&mut self, offset: u16, value: u32) -> Result<(), ConfigError> {
+        self.config().write32(offset, value)
+    }
+}
+
+/// The chip as the bring-up sees it: config space through `C`, BAR0 and,
+/// once mapped, BAR2 through their uncached mappings.
+pub struct ChipIo<C: ConfigAccess> {
+    config: C,
     regs: Mmio,
-    tcm: Mmio,
+    /// None while the claim quiesces the chip, which needs no TCM.
+    tcm: Option<Mmio>,
     clock: Clock,
 }
 
-impl Io {
+/// The claimed chip.
+pub type Io = ChipIo<Rc<Custody>>;
+
+impl<C: ConfigAccess> ChipIo<C> {
     fn reg(&self, offset: u32, width: usize) -> Result<usize, pcie::Error> {
         let at = offset as usize;
         if at
@@ -72,11 +106,19 @@ impl Io {
         }
     }
 
+    fn tcm(&self) -> Result<&Mmio, pcie::Error> {
+        self.tcm.as_ref().ok_or(pcie::Error::Access {
+            what: "BAR2 (TCM), not mapped yet",
+            offset: 0,
+        })
+    }
+
     fn mem(&self, offset: u32, width: usize) -> Result<usize, pcie::Error> {
+        self.tcm()?;
         let at = offset as usize;
         if at
             .checked_add(width)
-            .is_some_and(|end| end <= self.tcm.len())
+            .is_some_and(|end| end <= self.tcm.as_ref().map_or(0, Mmio::len))
         {
             Ok(at)
         } else {
@@ -88,23 +130,15 @@ impl Io {
     }
 }
 
-impl Pcie for Io {
+impl<C: ConfigAccess> Pcie for ChipIo<C> {
     fn config_read32(&mut self, offset: u16) -> Result<u32, pcie::Error> {
-        self.custody
-            .0
-            .borrow_mut()
-            .config()
-            .read32(offset)
-            .map_err(|_| pcie::Error::Access {
-                what: "config space",
-                offset: u32::from(offset),
-            })
+        self.config.read32(offset).map_err(|_| pcie::Error::Access {
+            what: "config space",
+            offset: u32::from(offset),
+        })
     }
     fn config_write32(&mut self, offset: u16, value: u32) -> Result<(), pcie::Error> {
-        self.custody
-            .0
-            .borrow_mut()
-            .config()
+        self.config
             .write32(offset, value)
             .map_err(|_| pcie::Error::Access {
                 what: "config space",
@@ -122,34 +156,34 @@ impl Pcie for Io {
     }
     fn tcm_read8(&mut self, offset: u32) -> Result<u8, pcie::Error> {
         let at = self.mem(offset, 1)?;
-        Ok(self.tcm.read8(at))
+        Ok(self.tcm()?.read8(at))
     }
     fn tcm_read16(&mut self, offset: u32) -> Result<u16, pcie::Error> {
         let at = self.mem(offset, 2)?;
-        Ok(self.tcm.read16(at))
+        Ok(self.tcm()?.read16(at))
     }
     fn tcm_read32(&mut self, offset: u32) -> Result<u32, pcie::Error> {
         let at = self.mem(offset, 4)?;
-        Ok(self.tcm.read32(at))
+        Ok(self.tcm()?.read32(at))
     }
     fn tcm_write16(&mut self, offset: u32, value: u16) -> Result<(), pcie::Error> {
         let at = self.mem(offset, 2)?;
-        self.tcm.write16(at, value);
+        self.tcm()?.write16(at, value);
         Ok(())
     }
     fn tcm_write32(&mut self, offset: u32, value: u32) -> Result<(), pcie::Error> {
         let at = self.mem(offset, 4)?;
-        self.tcm.write32(at, value);
+        self.tcm()?.write32(at, value);
         Ok(())
     }
     fn tcm_write(&mut self, offset: u32, bytes: &[u8]) -> Result<(), pcie::Error> {
         let at = self.mem(offset, bytes.len())?;
-        copy_in(&self.tcm, at, bytes);
+        copy_in(self.tcm()?, at, bytes);
         Ok(())
     }
     fn tcm_read(&mut self, offset: u32, bytes: &mut [u8]) -> Result<(), pcie::Error> {
         let at = self.mem(offset, bytes.len())?;
-        copy_out(&self.tcm, at, bytes);
+        copy_out(self.tcm()?, at, bytes);
         Ok(())
     }
     fn delay_us(&mut self, us: u64) {
@@ -269,6 +303,133 @@ pub fn requirement(name: &str) -> Requirement<'_> {
     }
 }
 
+/// BAR `index` of `bars` mapped uncached, with its address and length.
+fn window(
+    services: &dyn NativeServices,
+    address: Address,
+    bars: &[Option<Bar>; 6],
+    index: usize,
+) -> Result<(Mapping, u64, usize), Error> {
+    let mapping = map(services, address, bars, index).map_err(Error::Native)?;
+    let (base, bytes) = mapping
+        .bytes()
+        .and_then(|bytes| Ok((mapping.address(0, bytes)?, bytes)))
+        .map_err(|error| Error::Native(ServiceError::Mapping(error)))?;
+    Ok((mapping, base.as_ptr() as u64, bytes))
+}
+
+/// The chip's own quiescence, under the seal (Bus Master clear since the
+/// mount parked the function): brcmfmac's `brcmf_chip_attach` over BAR0,
+/// which recognises the chip, holds its ARM halted, resets every core by
+/// the ChipCommon watchdog with ASPM off, restores the PCIE2 core's config
+/// and holds the ARM halted again ([`pcie::attach_chip`]). The BAR0
+/// mapping is kept for the attach.
+fn chip_watchdog(
+    services: &dyn NativeServices,
+    address: Address,
+    clock: Clock,
+    preparing: &mut PreparingRequester,
+    regs: &mut Option<Mapping>,
+) -> Result<(), String> {
+    let bars = preparing
+        .function_mut()
+        .bars()
+        .map_err(|error| format!("{}", Error::from(error)))?;
+    let (mapping, base, bytes) =
+        window(services, address, &bars, 0).map_err(|error| format!("BAR0: {error}"))?;
+    // SAFETY: the mount mapped BAR0 uncached for this driver alone, `bytes`
+    // long; `mapping` lives through this use and is then kept in `regs`.
+    let registers = unsafe { Mmio::new(base, bytes) };
+    *regs = Some(mapping);
+    let mut io = ChipIo {
+        config: preparing.function_mut(),
+        regs: registers,
+        tcm: None,
+        clock,
+    };
+    pcie::attach_chip(&mut io, broadcom::Chip::Bcm4350.chip_id())
+        .map(|_| ())
+        .map_err(|error| format!("{error}"))
+}
+
+/// Claim the BCM4350 at `address` through the mount's cold preparation:
+/// quiesced by a Function Level Reset, else a Secondary Bus Reset, else its
+/// own chip watchdog ([`wifi_claim::quiesce_or_own`]); only then is its
+/// quiescence acknowledged, its own domain bound and its seal released. A
+/// function none of the three quiesces keeps its preparation and the seal.
+/// Returns the claim and, after the chip's own reset, its BAR0 mapping.
+#[expect(
+    clippy::result_large_err,
+    reason = "The shared error preserves exact source and cleanup causes without allocating on propagation."
+)]
+fn claim(
+    services: &dyn NativeServices,
+    address: Address,
+    clock: Clock,
+) -> Result<(Claimed, Option<Mapping>), Failure> {
+    let minimum = services
+        .minimum_delay()
+        .map_err(|error| (Error::Native(error), None))?;
+    let mut preparing = services
+        .prepare_requester(address)
+        .map_err(|error| (Error::Native(error), None))?;
+    let mut regs = None;
+    let quiesced = match wifi_claim::quiesce_or_own(
+        &mut preparing,
+        wifi_claim::Chip::Bcm4350,
+        minimum.as_ref(),
+        |preparing| chip_watchdog(services, address, clock, preparing, &mut regs),
+    ) {
+        Ok(quiesced) => quiesced,
+        Err(error) => {
+            return Err(keep_error(
+                Error::WifiClaim(wifi_claim::Chip::Bcm4350, error),
+                (preparing, regs),
+            ));
+        }
+    };
+    let bars = match preparing.function_mut().bars() {
+        Ok(bars) => bars,
+        Err(error) => return Err(keep_error(error, (preparing, regs))),
+    };
+    // SAFETY: `PreparingRequester::acknowledge_quiescence`'s contract, as
+    // `claim_quiesced` gives it for a PCI reset, and for the chip's own:
+    // - Engine stop and submission exclusion: Bus Master has been clear
+    //   since the mount parked the function, and the seal has kept it so,
+    //   so nothing the chip ran reached memory. Then either a Function
+    //   Level or Secondary Bus Reset returned the function to its power-on
+    //   state, or, where neither is offered, the ChipCommon watchdog reset
+    //   every core of the chip (its PCIe DMA engines and the ARM running
+    //   its firmware among them) and the ARM was left halted, so no
+    //   firmware runs and no engine is programmed until this driver
+    //   downloads and releases it. The function then answered as the same
+    //   stopped function (`requester::validate_stopped`).
+    // - Firmware, IRQ and worker users retired, bypass and peer traffic,
+    //   BARs and backing kept: as in `claim_quiesced`; the BAR0 mapping the
+    //   chip's reset used is register access only and is kept with the
+    //   claim.
+    let bound = match unsafe { preparing.acknowledge_quiescence() }.finalize() {
+        Ok(bound) => bound,
+        Err(failure) => {
+            return Err((
+                Error::Preparation(failure.error),
+                Some(Box::new((failure, regs))),
+            ));
+        }
+    };
+    let domain = bound.attachment.domain();
+    Ok((
+        Claimed {
+            function: bound.requester.into_function(),
+            domain,
+            attachment: bound.attachment,
+            bars,
+            quiesced,
+        },
+        regs,
+    ))
+}
+
 /// Attach the BCM4350 at `address` as a station kept connected to
 /// `inputs.network`. Every failure after the claim clears Bus Master again
 /// and keeps whatever DMA could still reach.
@@ -284,26 +445,29 @@ pub(in crate::probe) unsafe fn attach(
     address: Address,
     inputs: Inputs,
 ) -> Result<Up, Failure> {
-    let Claimed {
-        mut function,
-        domain,
-        attachment,
-        bars,
-        quiesced,
-    } = claim_quiesced(services, address, |_| Ok(wifi_claim::Chip::Bcm4350))?;
-    let window = |index: usize| -> Result<(Mapping, u64, usize), Error> {
-        let mapping = map(services, address, &bars, index).map_err(Error::Native)?;
-        let (base, bytes) = mapping
+    let (
+        Claimed {
+            mut function,
+            domain,
+            attachment,
+            bars,
+            quiesced,
+        },
+        regs,
+    ) = claim(services, address, inputs.clock)?;
+    let regs = match regs {
+        Some(mapping) => mapping
             .bytes()
-            .and_then(|bytes| Ok((mapping.address(0, bytes)?, bytes)))
-            .map_err(|error| Error::Native(ServiceError::Mapping(error)))?;
-        Ok((mapping, base.as_ptr() as u64, bytes))
+            .and_then(|bytes| Ok((mapping.address(0, bytes)?.as_ptr() as u64, bytes)))
+            .map(|(base, bytes)| (mapping, base, bytes))
+            .map_err(|error| Error::Native(ServiceError::Mapping(error))),
+        None => window(services, address, &bars, 0),
     };
-    let (regs, regs_base, regs_bytes) = match window(0) {
+    let (regs, regs_base, regs_bytes) = match regs {
         Ok(window) => window,
         Err(error) => return Err(keep_error(error, (function, domain, attachment))),
     };
-    let (tcm, tcm_base, tcm_bytes) = match window(2) {
+    let (tcm, tcm_base, tcm_bytes) = match window(services, address, &bars, 2) {
         Ok(window) => window,
         Err(error) => return Err(keep_error(error, (function, domain, attachment, regs))),
     };
@@ -324,9 +488,9 @@ pub(in crate::probe) unsafe fn attach(
         )
     };
     let mut io = Io {
-        custody: custody.clone(),
+        config: custody.clone(),
         regs: regs_window,
-        tcm: tcm_window,
+        tcm: Some(tcm_window),
         clock: inputs.clock,
     };
     let fail = |error: BringUpError| {
@@ -349,7 +513,7 @@ pub(in crate::probe) unsafe fn attach(
         Err(error) => return Err(fail(BringUpError::Firmware(name, error))),
     };
     // SAFETY: the claim finalized this requester's own domain and bound it
-    // (`claim_quiesced`), whose binding `custody` keeps; `pages` is the
+    // (`claim`), whose binding `custody` keeps; `pages` is the
     // mount's coherent page source. brcmfmac's DMA mask is 64 bits.
     let mut allocator = unsafe { DomainAllocator::new(inputs.pages, domain.clone(), u64::MAX) };
     let fullmac = match FullMac::start_reporting(
@@ -415,6 +579,60 @@ mod tests {
         }
         copy_in(&window, 4, &[1, 2, 3, 4]);
         assert_eq!(window.read32(4), 0x0403_0201);
+    }
+
+    /// The config space of a function under preparation, for the chip's
+    /// own reset: it answers whatever was written.
+    struct Words([u32; 64]);
+
+    impl ConfigAccess for Words {
+        fn read32(&mut self, offset: u16) -> Result<u32, ConfigError> {
+            Ok(self.0[usize::from(offset / 4)])
+        }
+        fn write32(&mut self, offset: u16, value: u32) -> Result<(), ConfigError> {
+            self.0[usize::from(offset / 4)] = value;
+            Ok(())
+        }
+    }
+
+    /// While the claim quiesces the chip through its own watchdog, BAR0
+    /// and config space reach the chip and BAR2, not mapped yet, refuses
+    /// every access rather than touching memory.
+    #[test]
+    fn the_chips_own_reset_reaches_bar0_and_config_and_never_the_tcm() {
+        let mut memory = alloc::vec![0u32; 64];
+        memory[0] = 0x2235_4350;
+        // SAFETY: the window is this test's own heap memory, 256 bytes.
+        let regs = unsafe { Mmio::new(memory.as_mut_ptr() as u64, 256) };
+        let mut io = ChipIo {
+            config: Words([0; 64]),
+            regs,
+            tcm: None,
+            clock: Clock {
+                ticks_per_microsecond: 1,
+            },
+        };
+        io.config_write32(pcie::CFG_BAR0_WINDOW, 0x1800_0000)
+            .unwrap();
+        assert_eq!(io.config_read32(pcie::CFG_BAR0_WINDOW), Ok(0x1800_0000));
+        assert_eq!(io.reg_read32(0), Ok(0x2235_4350));
+        assert!(matches!(
+            io.reg_read32(256),
+            Err(pcie::Error::Access { what: "BAR0", .. })
+        ));
+        for result in [
+            io.tcm_read32(0).map(|_| ()),
+            io.tcm_write32(0, 1),
+            io.tcm_write(0, &[1, 2, 3]),
+        ] {
+            assert!(matches!(
+                result,
+                Err(pcie::Error::Access {
+                    what: "BAR2 (TCM), not mapped yet",
+                    ..
+                })
+            ));
+        }
     }
 
     #[test]

@@ -100,6 +100,11 @@ impl Chip {
 pub enum Reset {
     FunctionLevel,
     SecondaryBus,
+    /// The chip's own reset, under the seal, where neither PCI reset is
+    /// offered ([`quiesce_or_own`]): the BCM4350's ChipCommon watchdog,
+    /// which resets every core of the chip, its DMA engines and ARM among
+    /// them, and its ARM then held halted, as brcmfmac resets it.
+    ChipWatchdog,
 }
 
 impl fmt::Display for Reset {
@@ -107,6 +112,10 @@ impl fmt::Display for Reset {
         f.write_str(match self {
             Self::FunctionLevel => "Function Level Reset",
             Self::SecondaryBus => "Secondary Bus Reset",
+            Self::ChipWatchdog => {
+                "chip watchdog reset of its own (neither a Function Level nor a Secondary Bus \
+                 Reset was offered)"
+            }
         })
     }
 }
@@ -170,6 +179,9 @@ pub enum Error {
     Reset(Reset, BlockError),
     /// After the reset it did not answer as the same stopped function.
     AfterReset(Reset, ClaimError),
+    /// Neither PCI reset was offered, and the chip's own reset
+    /// ([`quiesce_or_own`]) failed, saying why.
+    OwnReset(Flr, alloc::string::String),
 }
 
 impl From<CapabilityError> for Error {
@@ -206,6 +218,15 @@ impl fmt::Display for Error {
                  quirk_no_flr), and {NO_BUS_RESET}"
             ),
             Self::Reset(reset, error) => write!(f, "its {reset} failed: {error}"),
+            Self::OwnReset(flr, why) => write!(
+                f,
+                "nothing proves its engines stopped: {}, {NO_BUS_RESET}, and its own chip \
+                 watchdog reset failed: {why}",
+                match flr {
+                    Flr::Absent => "it offers no Function Level Reset",
+                    Flr::Broken => "its Function Level Reset is broken (Linux quirk_no_flr)",
+                }
+            ),
             Self::AfterReset(reset, error) => write!(
                 f,
                 "after its {reset} it did not answer as the same stopped function: {error}"
@@ -337,10 +358,42 @@ pub fn quiesce<P: Cold + ?Sized>(
         Reset::SecondaryBus => cold
             .reset_bus(timer)
             .map_err(|error| Error::Reset(reset, error))?,
+        // `plan` offers only the PCI resets.
+        Reset::ChipWatchdog => return Err(Error::NoReset(Flr::Absent)),
     }
     requester::validate_stopped(cold.function_mut())
         .map_err(|error| Error::AfterReset(reset, error))?;
     Ok(Quiesced { chip, reset, found })
+}
+
+/// [`quiesce`], and where neither PCI reset is offered, the chip's own
+/// reset `own` in their place, still under the seal: the order is a
+/// Function Level Reset, a Secondary Bus Reset, then `own`, and only a
+/// failure of all three refuses. `own` must return the chip's every engine,
+/// its firmware's included, to its reset state with Bus Master never set;
+/// the function must then answer as the same stopped function.
+pub fn quiesce_or_own<P: Cold + ?Sized>(
+    cold: &mut P,
+    chip: Chip,
+    timer: &dyn Timer,
+    own: impl FnOnce(&mut P) -> Result<(), alloc::string::String>,
+) -> Result<Quiesced, Error> {
+    // How firmware left it, before `quiesce` brings it to D0.
+    let before = found(cold.function_mut());
+    match quiesce(cold, chip, timer) {
+        Err(Error::NoReset(flr)) => {
+            let found = before?;
+            own(cold).map_err(|why| Error::OwnReset(flr, why))?;
+            requester::validate_stopped(cold.function_mut())
+                .map_err(|error| Error::AfterReset(Reset::ChipWatchdog, error))?;
+            Ok(Quiesced {
+                chip,
+                reset: Reset::ChipWatchdog,
+                found,
+            })
+        }
+        other => other,
+    }
 }
 
 #[cfg(test)]
