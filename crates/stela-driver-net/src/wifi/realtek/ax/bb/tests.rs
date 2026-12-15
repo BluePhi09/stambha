@@ -534,3 +534,132 @@ fn real_8852c_fw_2_nctl_writes_1774_entries() {
         "fec1c1dcc061316be04e931aecde57a42eea8f4af0112147502c34c53cbf2df5"
     );
 }
+
+#[test]
+fn rtl8852b_init_txpwr_unit_matches_linux_sequence() {
+    let mut m = RegisterModel::new();
+    init_txpwr_unit_8852b(&mut m).unwrap();
+    assert_eq!(
+        m.writes(),
+        [
+            Op::W32(0xD248, 0x0776_3333),
+            Op::W32(0xD220, 0x01EB_F000),
+            Op::W32(0xD240, 0x0002_F8FF),
+            Op::W32(0xD288, 0x8000_0000),
+            Op::W32(0xD28C, 0),
+            // max(0 - 3, -16) = -3 in GENMASK(4, 0).
+            Op::W32(0xD290, 0x1D),
+        ]
+    );
+}
+
+#[test]
+fn rtl8852b_init_txpwr_unit_keeps_bits_outside_its_fields() {
+    let mut m = RegisterModel::new();
+    m.set32(0xD288, 0x0000_1234);
+    m.set32(0xD28C, 0xFFFF_FFFF);
+    m.set32(0xD290, 0xFFFF_FFE0);
+    init_txpwr_unit_8852b(&mut m).unwrap();
+    assert_eq!(m.get32(0xD288), 0x8000_1234);
+    assert_eq!(m.get32(0xD28C), 0xFFFF_FFE0);
+    assert_eq!(m.get32(0xD290), 0xFFFF_FFFD);
+}
+
+#[test]
+fn rtl8852b_bb_reset_holds_the_tssi_bits_across_reset_all() {
+    let mut m = RegisterModel::new();
+    bb_reset_8852b(&mut m).unwrap();
+    let mut all = RegisterModel::new();
+    bb_reset(&mut all).unwrap();
+    let mut want = vec![
+        Op::W32(0x158DC, 0x4000_0000),
+        Op::W32(0x15818, 0x4000_0000),
+        Op::W32(0x178DC, 0x4000_0000),
+        Op::W32(0x17818, 0x4000_0000),
+    ];
+    want.extend(all.writes());
+    want.extend([
+        Op::W32(0x158DC, 0),
+        Op::W32(0x15818, 0),
+        Op::W32(0x178DC, 0),
+        Op::W32(0x17818, 0),
+    ]);
+    assert_eq!(m.writes(), want);
+}
+
+#[test]
+fn rtl8852b_init_bb_reg_runs_its_own_txpwr_and_reset() {
+    let b = bb_file(&[(0x4AD4, 0x40)], &[(0, 0x0EEE_CAA6)]);
+    let t = phy_tables(&b, 0).unwrap();
+    let mut m = RegisterModel::new();
+    let init = init_bb_reg_variant(
+        &mut m,
+        Variant::Rtl8852B,
+        &t.bb.unwrap(),
+        &t.bb_gain.unwrap(),
+        1,
+        1,
+    )
+    .unwrap();
+    assert_eq!((init.bb, init.bb_gain), (1, 1));
+    assert_eq!(init.gain.lna_gain[0][0][0..4], [-90, -54, -18, 14]);
+    let mut unit = RegisterModel::new();
+    init_txpwr_unit_8852b(&mut unit).unwrap();
+    let mut reset = RegisterModel::new();
+    bb_reset_8852b(&mut reset).unwrap();
+    let mut want = vec![Op::W32(0x14AD4, 0x40)];
+    want.extend(unit.writes());
+    want.extend(reset.writes());
+    assert_eq!(m.writes(), want);
+    // No TSSI control block is touched.
+    assert!(
+        !m.trace
+            .iter()
+            .any(|op| matches!(op, Op::W32(0xD908..=0xD95C, _)))
+    );
+}
+
+#[test]
+fn rtl8852c_takes_the_same_bb_init_trace_through_the_switch() {
+    let b = bb_file(&[(0x4AD4, 0x40), (0xFE, 0)], &[(0, 0x0EEE_CAA6)]);
+    let t = phy_tables(&b, 0).unwrap();
+    let (mut a, mut c) = (RegisterModel::new(), RegisterModel::new());
+    let ia = init_bb_reg(&mut a, &t.bb.unwrap(), &t.bb_gain.unwrap(), 1, 1).unwrap();
+    let ic = init_bb_reg_variant(
+        &mut c,
+        Variant::Rtl8852C,
+        &t.bb.unwrap(),
+        &t.bb_gain.unwrap(),
+        1,
+        1,
+    )
+    .unwrap();
+    assert_eq!(ia, ic);
+    assert_eq!(a.trace, c.trace);
+}
+
+#[test]
+#[ignore = "oracle: STELA_REALTEK_WIFI_IMAGES"]
+fn real_8852b_fw_2_bb_init_runs_its_tables() {
+    let root = std::path::PathBuf::from(std::env::var("STELA_REALTEK_WIFI_IMAGES").unwrap());
+    let b = std::fs::read(root.join("rtw89/rtw8852b_fw-2.bin")).unwrap();
+    let t = phy_tables(&b, 0).unwrap();
+    for rfe in [1, 2, 3, 5] {
+        let mut m = RegisterModel::new();
+        let init = init_bb_reg_variant(
+            &mut m,
+            Variant::Rtl8852B,
+            &t.bb.unwrap(),
+            &t.bb_gain.unwrap(),
+            rfe,
+            1,
+        )
+        .unwrap();
+        assert!(init.bb > 900 && init.bb_gain > 0, "rfe {rfe}: {init:?}");
+        // The reset's last write clears path B's TSSI tracking bit.
+        assert!(
+            matches!(m.writes().last(), Some(&Op::W32(0x17818, v)) if v & (1 << 30) == 0),
+            "rfe {rfe}"
+        );
+    }
+}

@@ -627,7 +627,8 @@ pub(super) unsafe fn power_up<I: AxIo + ?Sized>(
         let unreadable = AxError::FirmwareFile("firmware elements are unreadable");
         (BringUpError::new("phy tables", unreadable), None)
     })?;
-    phy::check_tables(&tables).map_err(|error| (BringUpError::new("phy tables", error), None))?;
+    phy::check_tables_variant(&tables, variant)
+        .map_err(|error| (BringUpError::new("phy tables", error), None))?;
     if let Err(error) = power::power_on_variant(io, variant, early) {
         power_down(io, variant, early);
         let failed = BringUpError {
@@ -670,7 +671,7 @@ pub(super) unsafe fn power_up<I: AxIo + ?Sized>(
         (Err(error), coex_up) => {
             // As `shut_down`, the coex half only once the coex init ran.
             if coex_up {
-                let _ = coex::radio_off(io);
+                let _ = coex::radio_off_variant(io, variant);
             }
             let _ = pci::deinit(io, &rings, host.ltr);
             power_down(io, variant, power);
@@ -693,7 +694,7 @@ pub(super) fn shut_down<I: AxIo + ?Sized>(
     host: Host,
     power: PowerInputs,
 ) {
-    let _ = coex::radio_off(io);
+    let _ = coex::radio_off_variant(io, rings.variant());
     let _ = pci::deinit(io, rings, host.ltr);
     power_down(io, rings.variant(), power);
 }
@@ -915,19 +916,6 @@ unsafe fn acknowledge<I: AxIo + ?Sized>(
         Err(CommandError::Submit(error)) => return (Err(BringUpError::new("h2c", error)), false),
         Err(CommandError::Wait(error)) => return (Err(BringUpError::new("c2h", error)), false),
     };
-    if rings.variant() == Variant::Rtl8852B {
-        // The RTL8852BE's radio steps (BB/RF tables, calibration, coex) are
-        // the next layer of its port; until then its bring-up stops here,
-        // with the firmware running and answering.
-        let _ = ack;
-        return (
-            Err(BringUpError::new(
-                "radio init",
-                AxError::Mac("the RTL8852BE radio init is not ported yet"),
-            )),
-            false,
-        );
-    }
     // `h2c` is now past OFLD_CFG (seq 1), the state init_rf_reg expects:
     // its pages go out at seq 1 and 2, where no REC_ACK is forced.
     // SAFETY: the caller's `Ch12::submit` and `Rxq::poll` contracts, which
@@ -951,6 +939,20 @@ unsafe fn acknowledge<I: AxIo + ?Sized>(
         Ok(rf18) => rf18,
         Err(error) => return (Err(BringUpError::new("phy report", error)), true),
     };
+    if rings.variant() == Variant::Rtl8852B {
+        // The RTL8852BE's rtw89_phy_dm_init (its RCK, DACK and RX DCK) is
+        // the next layer of its port; until then its bring-up stops here,
+        // with the radio configured and the coex up, which the teardown
+        // undoes.
+        let failed = BringUpError {
+            rf18: Some(rf18),
+            ..BringUpError::new(
+                "rfk init",
+                AxError::Mac("the RTL8852BE calibration is not ported yet"),
+            )
+        };
+        return (Err(failed), true);
+    }
     // rtw89_phy_dm_init (core.c:6697). A failure after the reads keeps
     // them: a failed run is the one most likely to need them.
     let (rfk, offset_base) = match phy::calibrate(io, tables, &started.efuse, started.cut) {

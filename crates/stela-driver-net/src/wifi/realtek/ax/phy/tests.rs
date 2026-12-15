@@ -246,3 +246,49 @@ fn calibrate_returns_the_rpl_bias_bb_sethw_read() {
     assert_eq!(offset_base, [-16, 5]);
     assert!(report.rck_timed_out[0]);
 }
+
+#[test]
+fn rtl8852b_check_tables_wants_radio_a_then_b() {
+    let ab = [
+        (ID_BB_REG, 0),
+        (ID_BB_GAIN, 0),
+        (ID_RADIO_A, 0),
+        (ID_RADIO_B, 1),
+        (ID_RF_NCTL, 0),
+    ];
+    let b = file(&ab);
+    let t = phy_tables(&b, 0).unwrap();
+    assert_eq!(check_tables_variant(&t, Variant::Rtl8852B), Ok(()));
+    assert_eq!(
+        check_tables_variant(&t, Variant::Rtl8852C),
+        Err(AxError::Phy("firmware radio slots are not B then A"))
+    );
+    let b = file(&ALL);
+    let t = phy_tables(&b, 0).unwrap();
+    assert_eq!(
+        check_tables_variant(&t, Variant::Rtl8852B),
+        Err(AxError::Phy("firmware radio slots are not A then B"))
+    );
+    // The RTL8852C's check is unchanged through the switch.
+    assert_eq!(check_tables_variant(&t, Variant::Rtl8852C), Ok(()));
+    assert_eq!(check_tables(&t), Ok(()));
+}
+
+#[test]
+#[ignore = "oracle: STELA_REALTEK_WIFI_IMAGES"]
+fn real_8852b_fw_2_carries_every_phy_table_a_then_b() {
+    let root = std::path::PathBuf::from(std::env::var("STELA_REALTEK_WIFI_IMAGES").unwrap());
+    let b = std::fs::read(root.join("rtw89/rtw8852b_fw-2.bin")).unwrap();
+    assert_eq!(b.len(), 1_554_594);
+    let t = phy_tables(&b, 0).unwrap();
+    assert_eq!(t.stopped, None);
+    assert_eq!(check_tables_variant(&t, Variant::Rtl8852B), Ok(()));
+    let lens = (
+        t.bb.unwrap().len(),
+        t.bb_gain.unwrap().len(),
+        t.radio[0].unwrap().table.len(),
+        t.radio[1].unwrap().table.len(),
+        t.nctl.unwrap().len(),
+    );
+    assert_eq!(lens, (1013, 66, 8295, 8392, 1320));
+}

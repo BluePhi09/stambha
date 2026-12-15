@@ -39,6 +39,7 @@ use super::io::{AxError, AxIo};
 use super::pci::Rings;
 use super::radio::{self, RfAt};
 use super::rf::{self, RFREG_MASK};
+use super::variant::Variant;
 use super::{dm, rfk, sys};
 use core::fmt;
 
@@ -60,15 +61,18 @@ pub struct PhyReport {
     pub bb: u16,
     /// BB gain table entries decoded.
     pub bb_gain: u16,
-    /// Radio table entries applied, by slot: path B, then path A.
+    /// Radio table entries applied, path B then path A (the RTL8852C's slot
+    /// order; the RTL8852B's slots are swapped into it).
     pub rf: [u16; 2],
     /// RF register words stored and sent in RF_REG pages, by slot.
     pub rf_words: [u16; 2],
     /// RF 0x18 read back, path A then path B.
     pub rf18: [u32; 2],
-    /// `R_AX_GNT_VAL_V1` (0xDA4C) after the coex init.
+    /// `R_AX_GNT_VAL_V1` (0xDA4C) after the coex init; on the RTL8852B,
+    /// `R_AX_GNT_VAL` read through the LTE window (RFC bits b2-b5).
     pub gnt: u32,
-    /// `R_AX_GNT_SW_CTRL` (0xDA48) read back after the coex init.
+    /// `R_AX_GNT_SW_CTRL` (0xDA48) read back after the coex init; on the
+    /// RTL8852B, LTE `R_AX_LTE_SW_CFG_1`.
     pub gnt_sw: u32,
     /// `R_AX_GNT_VAL_V1` sampled before the coex init.
     pub gnt_before: u32,
@@ -214,6 +218,17 @@ struct Required<'a> {
 }
 
 fn required<'a>(t: &PhyTables<'a>) -> Result<Required<'a>, AxError> {
+    required_variant(t, Variant::Rtl8852C)
+}
+
+/// [`required`] for `variant`: the pinned RTL8852B file carries RADIO_A in
+/// slot 0 and RADIO_B in slot 1 (the RTL8852C's has them the other way
+/// round), and Linux configures slot 0 first either way (phy.c:2020-2023).
+fn required_variant<'a>(t: &PhyTables<'a>, variant: Variant) -> Result<Required<'a>, AxError> {
+    let (first, second) = match variant {
+        Variant::Rtl8852C => (RfPath::B, RfPath::A),
+        Variant::Rtl8852B => (RfPath::A, RfPath::B),
+    };
     let bb = t.bb.ok_or(AxError::Phy("firmware carries no BB table"))?;
     let bb_gain = t
         .bb_gain
@@ -221,10 +236,13 @@ fn required<'a>(t: &PhyTables<'a>) -> Result<Required<'a>, AxError> {
     let nctl = t
         .nctl
         .ok_or(AxError::Phy("firmware carries no NCTL table"))?;
-    let b = t.radio[0].ok_or(AxError::Phy("firmware carries no radio table for slot 0"))?;
-    let a = t.radio[1].ok_or(AxError::Phy("firmware carries no radio table for slot 1"))?;
-    if b.path != RfPath::B || a.path != RfPath::A {
-        return Err(AxError::Phy("firmware radio slots are not B then A"));
+    let slot0 = t.radio[0].ok_or(AxError::Phy("firmware carries no radio table for slot 0"))?;
+    let slot1 = t.radio[1].ok_or(AxError::Phy("firmware carries no radio table for slot 1"))?;
+    if slot0.path != first || slot1.path != second {
+        return Err(AxError::Phy(match variant {
+            Variant::Rtl8852C => "firmware radio slots are not B then A",
+            Variant::Rtl8852B => "firmware radio slots are not A then B",
+        }));
     }
     if t.radio[2..].iter().any(Option::is_some) {
         return Err(AxError::Phy(
@@ -235,8 +253,14 @@ fn required<'a>(t: &PhyTables<'a>) -> Result<Required<'a>, AxError> {
         bb,
         bb_gain,
         nctl,
-        radio: [b, a],
+        radio: [slot0, slot1],
     })
+}
+
+/// [`check_tables`] for `variant`: the RTL8852BE's file has radio A in slot
+/// 0 and B in slot 1 ([`required_variant`]).
+pub fn check_tables_variant(t: &PhyTables<'_>, variant: Variant) -> Result<(), AxError> {
+    required_variant(t, variant).map(|_| ())
 }
 
 /// Spec S3: the file carries BB, BB gain, NCTL and two radio tables, slot 0
@@ -287,10 +311,14 @@ pub unsafe fn init_radio<I: AxIo + ?Sized>(
     efuse: &PhyEfuse,
     cv: u8,
 ) -> Result<(PhyReport, BbGain), PhyError> {
-    let t = required(tables).map_err(at("phy tables"))?;
+    // The rings carry the chip: an RTL8852BE's steps are its own chip ops,
+    // the RTL8852CE's run unchanged.
+    let variant = rings.variant();
+    let t = required_variant(tables, variant).map_err(at("phy tables"))?;
     let rfe = efuse.rfe_type;
-    sys::reset_bb_rf(io).map_err(at("bb rf reset"))?;
-    let bb = bb::init_bb_reg(io, &t.bb, &t.bb_gain, rfe, cv).map_err(at("bb init"))?;
+    sys::reset_bb_rf_variant(io, variant).map_err(at("bb rf reset"))?;
+    let bb =
+        bb::init_bb_reg_variant(io, variant, &t.bb, &t.bb_gain, rfe, cv).map_err(at("bb init"))?;
     // SAFETY: the caller's contract is `init_rf_reg`'s (`Ch12::submit`'s),
     // word for word.
     let rf =
@@ -302,26 +330,32 @@ pub unsafe fn init_radio<I: AxIo + ?Sized>(
         })?;
     // Stela's own sample of the grant before the coex init sets it; it is
     // part of that step.
-    let gnt_before = coex::gnt(io).map_err(at("coex init"))?;
-    coex::init(io, rfe).map_err(at("coex init"))?;
+    let gnt_before = coex::gnt_variant(io, variant).map_err(at("coex init"))?;
+    coex::init_variant(io, variant, rfe).map_err(at("coex init"))?;
     let report = |io: &mut I, rings: &mut Rings| -> Result<PhyReport, AxError> {
         let rf18 = [
             rf::read_rf(io, RfPath::A, RR_CFGCH, RFREG_MASK)?,
             rf::read_rf(io, RfPath::B, RR_CFGCH, RFREG_MASK)?,
         ];
-        let gnt = coex::gnt(io)?;
-        let gnt_sw = coex::gnt_sw(io)?;
+        let gnt = coex::gnt_variant(io, variant)?;
+        let gnt_sw = coex::gnt_sw_variant(io, variant)?;
         // SAFETY: the caller's contract is `count_c2h`'s (`Rxq::poll`'s),
         // and the OFLD_CFG wait before this polled the same RXQ, which a
         // successful `pre_init` of these rings allowed.
         let c2h_after = unsafe { command::count_c2h(io, rings) }?;
+        // The report keeps path B first, as the RTL8852C's slots are; the
+        // RTL8852B's slot 0 is path A.
+        let (applied, words) = match variant {
+            Variant::Rtl8852C => (rf.applied, rf.words),
+            Variant::Rtl8852B => ([rf.applied[1], rf.applied[0]], [rf.words[1], rf.words[0]]),
+        };
         Ok(PhyReport {
             rfe,
             xtal: efuse.xtal_cap,
             bb: bb.bb,
             bb_gain: bb.bb_gain,
-            rf: rf.applied,
-            rf_words: rf.words,
+            rf: applied,
+            rf_words: words,
             rf18,
             gnt,
             gnt_sw,

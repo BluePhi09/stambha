@@ -30,6 +30,7 @@
 use super::elements::Reg2;
 use super::io::{self, AxError, AxIo};
 use super::phy_table::{self, BB_GAIN, BB_REG, RF_NCTL};
+use super::variant::Variant;
 
 /// `rtw89_phy_gen_ax.cr_base` (phy.c:9042).
 pub const CR_BASE: u32 = 0x10000;
@@ -292,6 +293,63 @@ pub(super) fn bb_reset<I: AxIo + ?Sized>(io: &mut I) -> Result<(), AxError> {
     field32(io, R_RSTB_ASYNC, B_RSTB_ASYNC_ALL, 1)
 }
 
+// The RTL8852BE's (reg.h:3534-3541, 9887-9888, 9936-9937, 10079-10080,
+// 10097-10098).
+const R_AX_PWR_UL_TB_CTRL: u32 = 0xD288;
+const B_AX_PWR_UL_TB_CTRL_EN: u32 = 1 << 31;
+/// `B_AX_PWR_UL_TB_1T_MASK` and `_2T_MASK`: GENMASK(4, 0).
+const B_AX_PWR_UL_TB_MASK: u32 = 0x1F;
+const R_P0_TSSI_TRK: u32 = 0x5818;
+const R_P0_TXPW_RSTB: u32 = 0x58DC;
+const R_P1_TSSI_TRK: u32 = 0x7818;
+const R_P1_TXPW_RSTB: u32 = 0x78DC;
+/// `B_P0_TSSI_TRK_EN`, `B_P0_TXPW_RSTB_MANON` and their path-1 twins: b30.
+const B_TXPW_TSSI_BIT: u32 = 1 << 30;
+
+/// `__rtw8852bx_init_txpwr_unit(PHY0)` (rtw8852b_common.c:1407-1428): the
+/// same three UL and coex TX power words as the RTL8852C's, then
+/// `__rtw8852bx_set_txpwr_ul_tb_offset(0, MAC_0)` (:1385-1405): the UL TB
+/// enable set, 1TX `pw_ofst` 0 and 2TX `max(pw_ofst - 3, -16)` = -3 into
+/// five-bit fields. There is no TSSI control block to clear
+/// (`tssi_dbw_table` is NULL for the RTL8852B, rtw8852b.c:988).
+pub(super) fn init_txpwr_unit_8852b<I: AxIo + ?Sized>(io: &mut I) -> Result<(), AxError> {
+    io.write32(R_AX_PWR_UL_CTRL2, 0x0776_3333)?;
+    io.write32(R_AX_PWR_COEXT_CTRL, 0x01EB_F000)?;
+    io.write32(R_AX_PWR_UL_CTRL0, 0x0002_F8FF)?;
+    let pw_ofst: i8 = 0;
+    io::set32(io, R_AX_PWR_UL_TB_CTRL, B_AX_PWR_UL_TB_CTRL_EN)?;
+    io::field32(
+        io,
+        R_AX_PWR_UL_TB_1T,
+        B_AX_PWR_UL_TB_MASK,
+        i32::from(pw_ofst) as u32,
+    )?;
+    // An s8 that `rtw89_write32_mask` takes as a u32 and cuts to the field.
+    let pw_2t = (pw_ofst - 3).max(-16);
+    io::field32(
+        io,
+        R_AX_PWR_UL_TB_2T,
+        B_AX_PWR_UL_TB_MASK,
+        i32::from(pw_2t) as u32,
+    )
+}
+
+/// `rtw8852b_bb_reset(PHY0)` (rtw8852b.c:614-626): the TX power manual-on
+/// and TSSI tracking bits of both paths held across
+/// `__rtw8852bx_bb_reset_all` (rtw8852b_common.c:1077-1087), which is the
+/// RTL8852C's [`bb_reset`] step for step.
+pub(super) fn bb_reset_8852b<I: AxIo + ?Sized>(io: &mut I) -> Result<(), AxError> {
+    set32(io, R_P0_TXPW_RSTB, B_TXPW_TSSI_BIT)?;
+    set32(io, R_P0_TSSI_TRK, B_TXPW_TSSI_BIT)?;
+    set32(io, R_P1_TXPW_RSTB, B_TXPW_TSSI_BIT)?;
+    set32(io, R_P1_TSSI_TRK, B_TXPW_TSSI_BIT)?;
+    bb_reset(io)?;
+    clear32(io, R_P0_TXPW_RSTB, B_TXPW_TSSI_BIT)?;
+    clear32(io, R_P0_TSSI_TRK, B_TXPW_TSSI_BIT)?;
+    clear32(io, R_P1_TXPW_RSTB, B_TXPW_TSSI_BIT)?;
+    clear32(io, R_P1_TSSI_TRK, B_TXPW_TSSI_BIT)
+}
+
 /// `RTW89_BB_GAIN_BAND_NR` (core.h:7207).
 const GAIN_BANDS: usize = 8;
 /// The RTL8852C's `rf_path_num`; Linux sizes the arrays by `RF_PATH_MAX`
@@ -433,6 +491,38 @@ pub fn init_bb_reg<I: AxIo + ?Sized>(
         Ok(())
     })?;
     bb_reset(io)?;
+    Ok(BbInit {
+        bb: bb_count,
+        bb_gain: gain_count,
+        gain,
+    })
+}
+
+/// [`init_bb_reg`] for `variant`: the RTL8852BE's runs the same table and
+/// BB gain steps with its own `init_txpwr_unit` ([`init_txpwr_unit_8852b`])
+/// and `bb_reset` ([`bb_reset_8852b`]). `rtw89_phy_config_bb_gain_ax` and
+/// the two-path gain arrays are the same for both chips.
+pub fn init_bb_reg_variant<I: AxIo + ?Sized>(
+    io: &mut I,
+    variant: Variant,
+    bb: &Reg2<'_>,
+    bb_gain: &Reg2<'_>,
+    rfe: u8,
+    cv: u8,
+) -> Result<BbInit, AxError> {
+    if variant == Variant::Rtl8852C {
+        return init_bb_reg(io, bb, bb_gain, rfe, cv);
+    }
+    let bb_count = phy_table::apply(bb, BB_REG, rfe, cv, &mut |addr, data| {
+        config_bb_reg(io, addr, data)
+    })?;
+    init_txpwr_unit_8852b(io)?;
+    let mut gain = BbGain::default();
+    let gain_count = phy_table::apply(bb_gain, BB_GAIN, rfe, cv, &mut |addr, data| {
+        gain.decode(addr, data, rfe);
+        Ok(())
+    })?;
+    bb_reset_8852b(io)?;
     Ok(BbInit {
         bb: bb_count,
         bb_gain: gain_count,
