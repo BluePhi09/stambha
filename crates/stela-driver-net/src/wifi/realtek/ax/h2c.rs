@@ -369,6 +369,11 @@ impl H2c {
     /// the rest: w0 also VALID b0 | TID `[7:4]` | BMAP_SIZE `[19:16]`, 4 for a
     /// `window` past 64, else 0 | INIT_REQ b1, the hardware then taking the
     /// SSN | SSN `[31:20]`; w1 also STD_EN b8 | BAND b9 = `mac_idx` 0.
+    ///
+    /// On the RTL8852BE (an [`H2c`] for [`Variant::Rtl8852B`], whose
+    /// `bacam_ver` is `RTW89_BACAM_V0`, rtw8852b.c:1019) the entry goes in
+    /// w0's ENTRY_IDX `[3:2]` and w1 stays 0: no ENTRY_IDX_V1, STD_EN or
+    /// BAND (`fw.c:2611-2633`).
     pub fn ba_cam(
         &mut self,
         macid: u8,
@@ -378,8 +383,14 @@ impl H2c {
         entry: u8,
         start: bool,
     ) -> (u8, Vec<u8>) {
+        let v0 = self.variant == Variant::Rtl8852B;
         let mut w0 = field(u32::from(macid), 15, 8);
-        let mut w1 = field(u32::from(entry), 31, 28);
+        let mut w1 = 0;
+        if v0 {
+            w0 |= field(u32::from(entry), 3, 2);
+        } else {
+            w1 = field(u32::from(entry), 31, 28);
+        }
         if start {
             let bmap = if window > 64 { 4 } else { 0 };
             w0 |= field(1, 0, 0)
@@ -387,7 +398,9 @@ impl H2c {
                 | field(bmap, 19, 16)
                 | field(1, 1, 1)
                 | field(u32::from(ssn), 31, 20);
-            w1 |= field(1, 8, 8) | field(0, 9, 9);
+            if !v0 {
+                w1 |= field(1, 8, 8) | field(0, 9, 9);
+            }
         }
         self.packet(
             H2C_CAT_MAC,
@@ -656,6 +669,12 @@ impl H2c {
     /// BSR_QUEUE_SIZE_FORMAT d6 b13 = 0 (no HE peer); the four nominal
     /// packet paddings d7 `[7:0]` = 0 (no HE peer); ULDL d7 b17 = 1 (a
     /// station). DATA_DCM is AP-only.
+    ///
+    /// On the RTL8852BE (an [`H2c`] for [`Variant::Rtl8852B`]) the same
+    /// `rtw89_fw_h2c_assoc_cmac_tbl` (rtw8852b.c:903) goes as CCTLINFO_UD
+    /// (2), whose four nominal packet paddings are elsewhere: d7 `[21:20]`,
+    /// `[23:22]`, `[31:30]` and d8 `[29:28]` = 0, their masks in d15 and d16
+    /// (`fw.h:1284-1394`); every other field as above.
     pub fn assoc_cmac_tbl(&mut self, macid: u8, port: u8, band: HwBand) -> (u8, Vec<u8>) {
         let lowest_rate = if band == HwBand::G2 {
             HW_RATE_CCK1
@@ -674,15 +693,17 @@ impl H2c {
         w[13] = field(0x7, 2, 0);
         w[6] = field(0, 13, 13);
         w[14] = field(1, 13, 13);
-        w[7] = field(0, 7, 0) | field(1, 17, 17);
-        w[15] = field(0xFF, 7, 0) | field(1, 17, 17);
-        self.packet(
-            H2C_CAT_MAC,
-            H2C_CL_MAC_FR_EXCHG,
-            H2C_FUNC_MAC_CCTLINFO_UD_V1,
-            true,
-            &le_words(&w),
-        )
+        let func = if self.variant == Variant::Rtl8852B {
+            w[7] = field(1, 17, 17);
+            w[15] = field(0x3, 21, 20) | field(0x3, 23, 22) | field(0x3, 31, 30) | field(1, 17, 17);
+            w[16] = field(0x3, 29, 28);
+            H2C_FUNC_MAC_CCTLINFO_UD
+        } else {
+            w[7] = field(0, 7, 0) | field(1, 17, 17);
+            w[15] = field(0xFF, 7, 0) | field(1, 17, 17);
+            H2C_FUNC_MAC_CCTLINFO_UD_V1
+        };
+        self.packet(H2C_CAT_MAC, H2C_CL_MAC_FR_EXCHG, func, true, &le_words(&w))
     }
 
     /// `rtw89_fw_h2c_ra(ra, csi = false)` in the AX format (`struct

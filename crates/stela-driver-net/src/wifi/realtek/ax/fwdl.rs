@@ -139,6 +139,15 @@ const TXWD_BODY2_TXPKT_SIZE: u32 = 0x3FFF;
 const DMA_H2C: u32 = 12;
 const _: () = assert!(TXWD_BODY_BYTES + CHUNK <= FWCMD_SLOT_BYTES);
 
+/// The length of the FWCMD descriptor [`descriptor_for`] gives `variant`:
+/// 16 bytes for the RTL8852CE, 24 for the RTL8852BE.
+pub(super) const fn descriptor_len(variant: Variant) -> usize {
+    match variant {
+        Variant::Rtl8852C => TXDESC_BYTES,
+        Variant::Rtl8852B => TXWD_BODY_BYTES,
+    }
+}
+
 /// The FWCMD descriptor `variant` puts before a CH12 packet of `pkt_size`
 /// bytes: [`descriptor`] for the RTL8852CE, the 24-byte TXWD body for the
 /// RTL8852BE.

@@ -60,6 +60,7 @@ use super::elements::RfPath;
 use super::io::{self, AxError, AxIo};
 use super::power::{xtal_si_read, xtal_si_write};
 use super::rf;
+use super::variant::Variant;
 
 /// `RR_TM` (reg.h:8635), `RR_TM_TRI` b19 and `RR_TM_VAL` [6:1].
 const RR_TM: u32 = 0x42;
@@ -486,6 +487,51 @@ impl Dig {
             io,
             R_SEG0R_PD,
             B_SEG0R_PD_SPATIAL_REUSE_EN_MSK,
+            u32::from(linked),
+        )?;
+        self.paused = false;
+        Ok(())
+    }
+
+    /// [`Dig::suspend`] for `variant`'s chip: the RTL8852CE's unchanged; the
+    /// RTL8852BE's in its `seg0_pd_reg` `R_SEG0R_PD_V1` with spatial reuse
+    /// b30 (`rtw8852b_dig_regs`, rtw8852b.c:217-220).
+    pub fn suspend_variant<I: AxIo + ?Sized>(
+        &mut self,
+        io: &mut I,
+        variant: Variant,
+    ) -> Result<(), AxError> {
+        if variant == Variant::Rtl8852C {
+            return self.suspend(io);
+        }
+        if self.paused {
+            return Ok(());
+        }
+        bb::field32(io, R_SEG0R_PD_V1, B_SEG0R_PD_LOWER_BOUND_MSK, 0)?;
+        bb::field32(io, R_SEG0R_PD_V1, B_SEG0R_PD_SPATIAL_REUSE_EN_MSK_V1, 0)?;
+        self.paused = true;
+        Ok(())
+    }
+
+    /// [`Dig::resume`] for `variant`'s chip, in the registers
+    /// [`Dig::suspend_variant`] names.
+    pub fn resume_variant<I: AxIo + ?Sized>(
+        &mut self,
+        io: &mut I,
+        linked: bool,
+        variant: Variant,
+    ) -> Result<(), AxError> {
+        if variant == Variant::Rtl8852C {
+            return self.resume(io, linked);
+        }
+        if !self.paused {
+            return Ok(());
+        }
+        bb::field32(io, R_SEG0R_PD_V1, B_SEG0R_PD_LOWER_BOUND_MSK, 0)?;
+        bb::field32(
+            io,
+            R_SEG0R_PD_V1,
+            B_SEG0R_PD_SPATIAL_REUSE_EN_MSK_V1,
             u32::from(linked),
         )?;
         self.paused = false;

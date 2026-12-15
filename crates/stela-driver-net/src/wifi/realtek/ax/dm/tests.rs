@@ -900,3 +900,61 @@ fn rtl8852b_gain_offset_skips_what_the_efuse_does_not_carry() {
     assert_eq!(m.get32(0x14A00), 0x00);
     assert_eq!(m.get32(0x123AC), 0x3F);
 }
+
+#[test]
+fn rtl8852b_dig_pauses_in_its_own_register() {
+    use crate::wifi::realtek::ax::tests::model::{Op, RegisterModel};
+    use crate::wifi::realtek::ax::variant::Variant;
+    let mut io = RegisterModel::new();
+    io.set32(0x14860, 0xFFFF_FFFF);
+    let mut dig = Dig::default();
+    dig.suspend_variant(&mut io, Variant::Rtl8852B).unwrap();
+    assert!(dig.paused());
+    // Already paused: nothing.
+    dig.suspend_variant(&mut io, Variant::Rtl8852B).unwrap();
+    dig.resume_variant(&mut io, true, Variant::Rtl8852B)
+        .unwrap();
+    assert!(!dig.paused());
+    dig.resume_variant(&mut io, true, Variant::Rtl8852B)
+        .unwrap();
+    // R_SEG0R_PD_V1: the lower bound [10:6], then spatial reuse b30.
+    assert_eq!(
+        io.trace,
+        [
+            Op::R32(0x14860),
+            Op::W32(0x14860, 0xFFFF_F83F),
+            Op::R32(0x14860),
+            Op::W32(0x14860, 0xBFFF_F83F),
+            Op::R32(0x14860),
+            Op::W32(0x14860, 0xBFFF_F83F),
+            Op::R32(0x14860),
+            Op::W32(0x14860, 0xFFFF_F83F),
+        ]
+    );
+}
+
+#[test]
+fn rtl8852c_dig_is_unchanged_through_the_variant() {
+    use crate::wifi::realtek::ax::tests::model::RegisterModel;
+    use crate::wifi::realtek::ax::variant::Variant;
+    let mut traces = alloc::vec::Vec::new();
+    for through in [false, true] {
+        let mut io = RegisterModel::new();
+        io.set32(0x1481C, 0xFFFF_FFFF);
+        let mut dig = Dig::default();
+        for linked in [false, true] {
+            if through {
+                dig.suspend_variant(&mut io, Variant::Rtl8852C).unwrap();
+                dig.suspend_variant(&mut io, Variant::Rtl8852C).unwrap();
+                dig.resume_variant(&mut io, linked, Variant::Rtl8852C)
+                    .unwrap();
+            } else {
+                dig.suspend(&mut io).unwrap();
+                dig.suspend(&mut io).unwrap();
+                dig.resume(&mut io, linked).unwrap();
+            }
+        }
+        traces.push((io.trace.clone(), dig));
+    }
+    assert_eq!(traces[0], traces[1]);
+}

@@ -532,9 +532,13 @@ pub unsafe fn start<I: AxIo>(
 }
 
 /// [`start`] for `variant`'s chip, [`leave_ips_variant`] in place of
-/// [`leave_ips`]. The RTL8852BE's start stops after its `rtw89_leave_ips`,
-/// at `"tx rings"`, until its data path (v0 TX and RX descriptors) is
-/// ported, and is shut down there as a later failure is.
+/// [`leave_ips`]. The RTL8852BE's live chip then runs every operation with
+/// its own formats and registers: its TX heads and address info, RX
+/// descriptor, PPDU status and element channels, the scan start's and
+/// restore's registers, its association CMAC table and UL-TB read, its
+/// keys without a DCTL, its BA CAM and its firmware's feature versions.
+/// Its `rfk_scan` and `rfk_channel` calibrations are not run, as the
+/// RTL8852CE's are not.
 ///
 /// # Safety
 /// [`start`]'s contract.
@@ -637,20 +641,6 @@ pub unsafe fn start_variant<I: AxIo>(
             error,
         }),
     };
-    // The RTL8852BE's frames have their own descriptors (`txd`'s and
-    // `pci::Txq::submit_head`'s v0 WD, `rx`, `ppdu` and `receive`'s
-    // variants), but the chip steps of its scan and join (the scan start's
-    // registers, the association's CMAC table and its keys without a DCTL)
-    // are the next layer of its port: until then its start stops here,
-    // after `rtw89_leave_ips`, before its TX pools, and is shut down as any
-    // later failure is.
-    let left = left.and_then(|left| match variant {
-        Variant::Rtl8852C => Ok(left),
-        Variant::Rtl8852B => Err(ScanError {
-            step: "tx rings",
-            error: AxError::Mac("the RTL8852BE scan and join steps are not ported yet"),
-        }),
-    });
     let left = left.map_err(|e| failed(e.step, e.error)).and_then(|left| {
         // SAFETY: the caller's `Rings::install` contract, which is
         // `TxPools::install`'s, for the rings' own requester and domain.
@@ -951,7 +941,7 @@ impl<I: AxIo> Live<I> {
         self.idle()?;
         self.unconnected()?;
         scan::check_list(list)?;
-        scan::check_firmware(self.running.firmware)?;
+        scan::check_firmware_variant(self.running.firmware, self.rings.variant())?;
         let mac = self.running.mac;
         let budget_us = scan::scan_budget_us(list.len());
         let mut dig = self.dig;
@@ -1261,7 +1251,7 @@ impl<I: AxIo> Live<I> {
     /// [`Live::finish_association`] leave it to their caller's later polls.
     pub unsafe fn associate(&mut self, inputs: &AssocInputs) -> Result<(), AxError> {
         self.associable(inputs)?;
-        let features = Features::of(self.running.firmware);
+        let features = Features::of_variant(self.running.firmware, self.rings.variant());
         let mut dig = self.dig;
         let done = self.holding(|io, session, held| {
             // SAFETY: the caller's contract is `start`'s, which `associate`'s
@@ -1311,7 +1301,7 @@ impl<I: AxIo> Live<I> {
     /// [`start`]'s contract, still holding for this chip.
     pub unsafe fn begin_association(&mut self, inputs: &AssocInputs) -> Result<u64, AxError> {
         self.associable(inputs)?;
-        let features = Features::of(self.running.firmware);
+        let features = Features::of_variant(self.running.firmware, self.rings.variant());
         let mut dig = self.dig;
         let begun = self.holding(|io, session, held| {
             // SAFETY: the caller's contract is `start`'s, which
@@ -1417,7 +1407,7 @@ impl<I: AxIo> Live<I> {
         let mut cam = core::mem::take(&mut self.keys);
         let mut agreements = core::mem::take(&mut self.ba);
         self.rx_stats.forget();
-        let features = Features::of(self.running.firmware);
+        let features = Features::of_variant(self.running.firmware, self.rings.variant());
         let mac = self.running.mac;
         let band = self.chan.band;
         let done = self.holding(|io, session, sink| {
@@ -1935,7 +1925,7 @@ impl<I: AxIo> Live<I> {
         if self.scan.is_none() {
             sink(Incoming::BeaconLost);
         }
-        let features = Features::of(self.running.firmware);
+        let features = Features::of_variant(self.running.firmware, self.rings.variant());
         if !features.beacon_filter {
             return Ok(());
         }

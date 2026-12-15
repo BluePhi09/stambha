@@ -909,3 +909,54 @@ fn rtl8852b_addr_cam_len_is_addr_cam_ent_size() {
         H2c::at(0).addr_cam_with(&cam, 0, 0)
     );
 }
+
+#[test]
+fn rtl8852b_assoc_cmac_tbl_is_cctlinfo_ud_with_its_paddings() {
+    let mut b = H2c::after_download_variant(Variant::Rtl8852B);
+    let mut c = H2c::after_download_variant(Variant::Rtl8852C);
+    for band in [HwBand::G2, HwBand::G5] {
+        let (_, pb) = b.assoc_cmac_tbl(0, 0, band);
+        let (_, pc) = c.assoc_cmac_tbl(0, 0, band);
+        // MAC | FR_EXCHG << 2, CCTLINFO_UD (2) where the RTL8852CE has
+        // CCTLINFO_UD_V1 (0xA); 68 bytes after the header either way.
+        let hb = &pb[pb.len() - 76..pb.len() - 68];
+        let hc = &pc[pc.len() - 76..pc.len() - 68];
+        assert_eq!((hb[0], hb[1]), (0x15, 0x02));
+        assert_eq!((hc[0], hc[1]), (0x15, 0x0A));
+        let wb: Vec<u32> = (0..17).map(|i| word(&pb[pb.len() - 68..], i)).collect();
+        let wc: Vec<u32> = (0..17).map(|i| word(&pc[pc.len() - 68..], i)).collect();
+        // The paddings' masks: d15 [21:20], [23:22], [31:30] and d16
+        // [29:28]; ULDL b17 and its mask as the RTL8852CE's.
+        assert_eq!(wb[7], 1 << 17);
+        assert_eq!(wb[15], 0xC0F0_0000 | 1 << 17);
+        assert_eq!(wb[16], 0x3000_0000);
+        assert_eq!((wc[7], wc[15], wc[16]), (1 << 17, 0xFF | 1 << 17, 0));
+        for i in (0..17).filter(|i| ![7, 15, 16].contains(i)) {
+            assert_eq!(wb[i], wc[i], "word {i}");
+        }
+    }
+    // The RTL8852CE's bytes through the variant.
+    let mut c = H2c::after_download_variant(Variant::Rtl8852C);
+    assert_eq!(
+        c.assoc_cmac_tbl(0, 0, HwBand::G2),
+        H2c::at(0).assoc_cmac_tbl(0, 0, HwBand::G2)
+    );
+}
+
+#[test]
+fn rtl8852b_ba_cam_is_bacam_v0() {
+    let mut b = H2c::after_download_variant(Variant::Rtl8852B);
+    let (_, p) = b.ba_cam(0, 5, 0x123, 65, 1, true);
+    let body = &p[p.len() - 8..];
+    // VALID, INIT_REQ, ENTRY_IDX 1 [3:2], TID 5, BMAP_SIZE 4, SSN; no w1.
+    assert_eq!((word(body, 0), word(body, 1)), (0x1234_0057, 0));
+    let (_, p) = b.ba_cam(3, 5, 0, 0, 1, false);
+    let body = &p[p.len() - 8..];
+    assert_eq!((word(body, 0), word(body, 1)), (0x0000_0304, 0));
+    // The RTL8852CE's bytes through the variant.
+    let mut c = H2c::after_download_variant(Variant::Rtl8852C);
+    assert_eq!(
+        c.ba_cam(3, 5, 0xFFF, 65, 7, true),
+        H2c::at(0).ba_cam(3, 5, 0xFFF, 65, 7, true)
+    );
+}

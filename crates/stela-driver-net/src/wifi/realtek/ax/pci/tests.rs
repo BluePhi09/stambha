@@ -2153,3 +2153,12 @@ fn rtl8852c_submit_is_unchanged_through_the_head_switch() {
     }
     assert_eq!(seen[0], seen[1]);
 }
+
+/// An RTL8852BE's rings after a `pre_init` that succeeded at cut 1, with
+/// an empty trace, on [`rtl8852b_running`]'s model.
+pub(crate) fn rtl8852b_rings() -> (Arc<Mutex<Model>>, Rings, RegisterModel) {
+    let (m, rings, mut io) = rtl8852b_running();
+    start(&mut io, 1, &rings).unwrap();
+    io.trace.clear();
+    (m, rings, io)
+}
