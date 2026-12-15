@@ -417,10 +417,10 @@ pub(super) fn bundle_summary() -> String {
 #[cfg(test)]
 pub(super) const BUILT_BUNDLE: (usize, &str) =
     match (cfg!(feature = "amdgpu-port"), cfg!(feature = "intel-port")) {
-        (true, true) => (483, "253.8"),
-        (true, false) => (456, "248.4"),
-        (false, true) => (134, "193.3"),
-        (false, false) => (107, "187.8"),
+        (true, true) => (487, "255.9"),
+        (true, false) => (460, "250.4"),
+        (false, true) => (138, "195.3"),
+        (false, false) => (111, "189.8"),
     };
 
 /// Download every file of the complete bundle that neither the cache nor
@@ -855,9 +855,13 @@ impl Requested {
         }
         for request in &self.unpinned {
             lines.push(format!(
-                "the last boot asked for {}, which Stambha has no pinned source for; the device \
-                 stays off",
-                describe(request)
+                "the last boot asked for {}, which Stambha has no pinned source for; {}",
+                describe(request),
+                if request.optional() {
+                    "it is optional, and the device runs without it"
+                } else {
+                    "the device stays off"
+                }
             ));
         }
         lines

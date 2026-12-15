@@ -443,6 +443,12 @@ crates/stela-driver-net/src/tg3/: Complete read-DMA mode initialization
 crates/stela-driver-net/src/tg3/: Native receive filtering and retained policy
     Linux a804c5742bff224d4cb4d25dd383554d598be32b; GPL-2.0-only
     lib/crc/crc32-main.c
+crates/stela-driver-net/src/wifi/broadcom/: Broadcom FullMAC PCIe (BCM4350)
+  bring-up, msgbuf rings, firmware interface, scan, join and events
+    Linux brcmfmac (the 0.6.6 Wi-Fi reference tree); ISC
+    drivers/net/wireless/broadcom/brcm80211/brcmfmac/ (chip.c, pcie.c,
+    msgbuf.c, commonring.c, fwil.c, fweh.c, cfg80211.c, common.c),
+    drivers/net/wireless/broadcom/brcm80211/brcmutil/d11.c
 crates/stela-driver-net/src/wifi/: Shared native Wi-Fi frame and replay
   boundary
     Linux a804c5742bff224d4cb4d25dd383554d598be32b; GPL-2.0 ; GPL-2.0-only

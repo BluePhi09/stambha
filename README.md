@@ -11,7 +11,7 @@
 | 🖥️ **macOS on your PC** | Apple-silicon macOS boots, with NVIDIA GPU acceleration (GTX 16, RTX 20/30/40/50) |
 | ⚡ **About 1.5x faster than Stela 0.5.0** | Hundreds of translator and engine improvements, and Apple's matrix engine (AMX) running natively on your CPU |
 | 🛡️ **Steady** | No Wi-Fi freezes, laptop touchpads stay working, and a macOS crash stops cleanly with the log saved |
-| 📶 **macOS's own Wi-Fi menu** | Click the Wi-Fi icon, pick your network, type the password. Works on Realtek RTL8852CE, Intel AX201 and AX211. Experimental on Intel AX200/AX210/BE201, MediaTek MT7921/MT7922/MT7925/MT7902 and Realtek RTL8822CE |
+| 📶 **macOS's own Wi-Fi menu** | Click the Wi-Fi icon, pick your network, type the password. Works on Realtek RTL8852CE, Intel AX201 and AX211. Experimental on Intel AX200/AX210/BE201, MediaTek MT7920/MT7921/MT7922/MT7925/MT7902 Realtek RTL8822CE/RTL8821CE/RTL8852BE and Broadcom BCM4350 (Dell DW1820A, WPA2 only) |
 | 🔊 **Sound and Bluetooth** | macOS plays through your PC's speakers or headphone jack, and pairs mice, keyboards, headphones and phones. Microphones don't work yet |
 | 💻 **Laptops** | Touchpad, battery, lid and brightness keys are on by default. Real sleep isn't here yet |
 | 🎮 **AMD & Intel graphics** | Experimental, in the same download: Radeon RX 6000 and RX 7000 cards boot macOS, and Intel Iris Xe and UHD built-in graphics reach the macOS desktop (RX 9000 in testing; early builds on Discord) |
@@ -48,7 +48,7 @@ Stuck? **[Join the Discord](https://discord.gg/M66z9fPJy5)**: help, hardware rep
 | Firmware | 64-bit UEFI with Secure Boot off |
 | GPU | NVIDIA GeForce GTX 16 or RTX 20/30/40/50 series. Laptops with a MUX switch: use dGPU-only mode. AMD and Intel: experimental |
 | Disk | NVMe, or SATA in AHCI mode, with **60 GB or more of unallocated space** (shrink a partition, leave the space empty) |
-| Network | Ethernet (Intel, Realtek, Broadcom, Aquantia, Qualcomm Atheros, common USB adapters) or Wi-Fi: Realtek RTL8852CE works, the other cards listed above should work. To install over Wi-Fi, pick a network in the boot menu first. Broadcom and Realtek RTL8852BE Wi-Fi: no driver yet |
+| Network | Ethernet (Intel, Realtek, Broadcom, Aquantia, Qualcomm Atheros, common USB adapters) or Wi-Fi: Realtek RTL8852CE works, the other cards listed above should work. To install over Wi-Fi, pick a network in the boot menu first. Broadcom Wi-Fi: only the BCM4350 (DW1820A, 14e4:43a3), experimental and WPA2 only |
 | USB stick | 8 GB or more |
 
 </details>
@@ -86,7 +86,8 @@ report helps just as much. Questions: the **#faq** channel on [Discord](https://
 
 - Stambha is built on [Stela](https://github.com/tylertms/Stela) by **Tyler Smith** (tylertms): the translator, the
   Metal driver and the Apple-silicon hardware model come from his work. Thank you, Tyler.
-- The Wi-Fi driver is a Rust port of Linux's `rtw89` by Realtek and the Linux wireless developers.
+- The Wi-Fi driver is a Rust port of Linux's `rtw89` by Realtek and the Linux wireless developers; the experimental
+  Broadcom BCM4350 driver ports Linux's `brcmfmac` (Broadcom Corporation, ISC licence).
 - Mesa, Linux and LLVM: see [NOTICE](NOTICE).
 - Code from [rqffael](https://github.com/rqffael), [Cheering19](https://github.com/Cheering19), [MGKFN](https://github.com/MGKFN),
   [BluePhi09](https://github.com/BluePhi09), [MiniSkoot32](https://github.com/MiniSkoot32) (the `stambha readme`, `license` and `notice`

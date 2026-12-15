@@ -262,7 +262,7 @@ impl<I: BarIo> Control<I> {
         let result = (|| {
             let chip = self.registers.read32(MT_HW_CHIPID)?;
             let revision = self.registers.read32(MT_HW_REV)?;
-            let bound = if self.registers.chip() == Chip::Mt7921 {
+            let bound = if matches!(self.registers.chip(), Chip::Mt7920 | Chip::Mt7921) {
                 Some(self.registers.read32(MT_HW_BOUND)?)
             } else {
                 None
