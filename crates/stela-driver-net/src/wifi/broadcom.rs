@@ -15,6 +15,7 @@
 
 pub mod chip;
 pub mod erom;
+pub mod msgbuf;
 pub mod pcie;
 
 /// `PCI_VENDOR_ID_BROADCOM`.
