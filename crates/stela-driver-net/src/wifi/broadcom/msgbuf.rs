@@ -201,6 +201,7 @@ pub enum Message {
 enum Kind {
     Data,
     Control,
+    Tx,
 }
 
 /// The packet IDs of posted receive buffers (`brcmf_msgbuf_pktids`), with
@@ -210,6 +211,7 @@ struct Pktids {
     slots: Vec<Option<(Kind, DmaBuffer)>>,
     free_data: Vec<DmaBuffer>,
     free_control: Vec<DmaBuffer>,
+    free_tx: Vec<DmaBuffer>,
 }
 
 impl Pktids {
@@ -219,6 +221,7 @@ impl Pktids {
             slots: (0..size).map(|_| None).collect(),
             free_data: Vec::new(),
             free_control: Vec::new(),
+            free_tx: Vec::new(),
         }
     }
 
@@ -241,15 +244,11 @@ impl Pktids {
                 return Err(Error::Ring("no free packet ID"));
             }
         }
-        let pool = match kind {
-            Kind::Data => &mut self.free_data,
-            Kind::Control => &mut self.free_control,
-        };
-        let buffer = match pool.pop() {
+        let buffer = match self.pool(kind).pop() {
             Some(buffer) => buffer,
             None => {
                 let bytes = match kind {
-                    Kind::Data => MAX_PKT_SIZE,
+                    Kind::Data | Kind::Tx => MAX_PKT_SIZE,
                     Kind::Control => MAX_CTL_PKT_SIZE,
                 };
                 alloc
@@ -272,12 +271,48 @@ impl Pktids {
         let start = offset.min(bytes.len());
         let end = start.saturating_add(len).min(bytes.len());
         let data = bytes[start..end].to_vec();
-        match kind {
-            Kind::Data => self.free_data.push(buffer),
-            Kind::Control => self.free_control.push(buffer),
-        }
+        self.pool(kind).push(buffer);
         Some(data)
     }
+
+    fn pool(&mut self, kind: Kind) -> &mut Vec<DmaBuffer> {
+        match kind {
+            Kind::Data => &mut self.free_data,
+            Kind::Control => &mut self.free_control,
+            Kind::Tx => &mut self.free_tx,
+        }
+    }
+
+    /// The buffer of an allocated ID, to fill before posting it.
+    fn buffer_mut(&mut self, idx: u32) -> Option<&mut DmaBuffer> {
+        self.slots.get_mut(idx as usize)?.as_mut().map(|(_, b)| b)
+    }
+
+    /// Whether `idx` holds a buffer.
+    fn held(&self, idx: u32) -> bool {
+        matches!(self.slots.get(idx as usize), Some(Some(_)))
+    }
+}
+
+/// `BRCMF_H2D_TXFLOWRING_MAX_ITEM`, `_ITEMSIZE`, `NR_TX_PKTIDS`.
+pub const TXFLOWRING_MAX_ITEM: u16 = 512;
+pub const TXFLOWRING_ITEMSIZE: u16 = 48;
+const NR_TX_PKTIDS: u32 = 2048;
+/// `BRCMF_MSGBUF_PKT_FLAGS_FRAME_802_3`, `_PRIO_SHIFT`.
+const PKT_FLAGS_FRAME_802_3: u8 = 0x01;
+const PKT_FLAGS_PRIO_SHIFT: u8 = 5;
+const ETH_HLEN: usize = 14;
+/// `brcmf_flowring_prio2fifo`.
+const PRIO2FIFO: [u8; 8] = [0, 1, 1, 0, 2, 2, 3, 3];
+
+/// The station's one TX flow ring (brcmfmac's indirect address mode keys
+/// a station's flows by FIFO only; every frame here goes at priority 0,
+/// FIFO 0, flow 0).
+pub struct Flow {
+    pub ring: Ring,
+    pub open: bool,
+    /// Created in the firmware (a create asked, no delete since).
+    pub created: bool,
 }
 
 /// The rings, the ioctl buffer and the posted receive buffers.
@@ -293,6 +328,8 @@ pub struct Msgbuf {
     _ringupd: DmaBuffer,
     ioctbuf: DmaBuffer,
     rx_pktids: Pktids,
+    tx_pktids: Pktids,
+    pub flow: Option<Flow>,
     rxbufpost: u32,
     cur_eventbuf: u32,
     cur_ioctlrespbuf: u32,
@@ -467,6 +504,8 @@ impl Msgbuf {
             _ringupd: ringupd,
             ioctbuf,
             rx_pktids: Pktids::new(NR_RX_PKTIDS),
+            tx_pktids: Pktids::new(NR_TX_PKTIDS),
+            flow: None,
             rxbufpost: 0,
             cur_eventbuf: 0,
             cur_ioctlrespbuf: 0,
@@ -893,10 +932,22 @@ impl Msgbuf {
                     )));
                 }
             }
-            TYPE_FLOW_RING_CREATE_CMPLT => self.pending.push_back(Message::FlowRingCreated {
-                flow_ring_id,
-                status,
-            }),
+            TYPE_FLOW_RING_CREATE_CMPLT => {
+                // brcmf_msgbuf_process_flow_ring_create_response
+                if flow_ring_id == FLOWRING_IDSTART
+                    && let Some(flow) = self.flow.as_mut()
+                {
+                    if status == 0 {
+                        flow.open = true;
+                    } else {
+                        flow.created = false;
+                    }
+                }
+                self.pending.push_back(Message::FlowRingCreated {
+                    flow_ring_id,
+                    status,
+                });
+            }
             TYPE_FLOW_RING_DELETE_CMPLT => self.pending.push_back(Message::FlowRingDeleted {
                 flow_ring_id,
                 status,
@@ -927,11 +978,18 @@ impl Msgbuf {
                     self.pending.push_back(Message::Event { ifidx, frame });
                 }
             }
-            TYPE_TX_STATUS => self.pending.push_back(Message::TxStatus {
-                pktid: request_id,
-                flow_ring_id,
-                status: if item.len() >= 16 { le16(item, 14) } else { 0 },
-            }),
+            TYPE_TX_STATUS => {
+                // brcmf_msgbuf_process_txstatus: the ID posted was pktid + 1.
+                let pktid = request_id.wrapping_sub(1);
+                if self.tx_pktids.held(pktid) {
+                    self.tx_pktids.take(pktid, 0, 0);
+                    self.pending.push_back(Message::TxStatus {
+                        pktid,
+                        flow_ring_id,
+                        status: if item.len() >= 16 { le16(item, 14) } else { 0 },
+                    });
+                }
+            }
             TYPE_RX_CMPLT if item.len() >= 20 => {
                 // brcmf_msgbuf_update_rxbufpost_count
                 self.rxbufpost = self.rxbufpost.saturating_sub(1);
@@ -994,6 +1052,209 @@ impl Msgbuf {
         }
         Ok(lines)
     }
+}
+
+impl Msgbuf {
+    /// `brcmf_msgbuf_flowring_create_worker` for the station's flow: its
+    /// ring allocated with both indices zeroed, then the create request on
+    /// the control ring. The flow opens on its completion
+    /// ([`Message::FlowRingCreated`]).
+    pub fn create_flowring<P: Pcie + ?Sized>(
+        &mut self,
+        pcie: &mut P,
+        alloc: &mut dyn DmaAllocator,
+        ifidx: u8,
+        da: [u8; 6],
+        sa: [u8; 6],
+    ) -> Result<(), Error> {
+        if self.flow.as_ref().is_some_and(|flow| flow.created) {
+            return Ok(());
+        }
+        let slot = *self
+            .flowrings
+            .first()
+            .ok_or(Error::Ring("the firmware offers no flow rings"))?;
+        // A deleted flow's memory is used again.
+        let memory = match self.flow.take() {
+            Some(flow) => flow.ring.memory,
+            None => alloc
+                .allocate(
+                    usize::from(TXFLOWRING_MAX_ITEM) * usize::from(TXFLOWRING_ITEMSIZE),
+                    8,
+                )
+                .map_err(|_| Error::Ring("no DMA memory for a flow ring"))?,
+        };
+        let address = memory.bus_address();
+        let ring = Ring {
+            depth: TXFLOWRING_MAX_ITEM,
+            item_len: TXFLOWRING_ITEMSIZE,
+            memory,
+            r_ptr: 0,
+            w_ptr: 0,
+            was_full: false,
+            w_idx_addr: slot.w_idx_addr,
+            r_idx_addr: slot.r_idx_addr,
+        };
+        // brcmf_commonring_config with the callbacks registered.
+        self.indices.write(pcie, slot.r_idx_addr, 0)?;
+        self.indices.write(pcie, slot.w_idx_addr, 0)?;
+        self.flow = Some(Flow {
+            ring,
+            open: false,
+            created: true,
+        });
+        let Some((start, _)) = self.reserve(pcie, CONTROL_SUBMIT, 1)? else {
+            self.flow = None;
+            return Err(Error::Ring("the control ring is full"));
+        };
+        let request = flowring_create(ifidx, da, sa, PRIO2FIFO[0], FLOWRING_IDSTART, address);
+        self.rings[CONTROL_SUBMIT].item_mut(start)[..40].copy_from_slice(&request);
+        self.write_complete(pcie, CONTROL_SUBMIT)
+    }
+
+    /// `brcmf_msgbuf_txflow` for one 802.3 frame on the open flow: the frame
+    /// copied into a TX buffer, its body's address and Ethernet header in a
+    /// TX post, the flow's write index and doorbell. Returns the packet ID
+    /// its TX status names.
+    pub fn transmit<P: Pcie + ?Sized>(
+        &mut self,
+        pcie: &mut P,
+        alloc: &mut dyn DmaAllocator,
+        ifidx: u8,
+        frame: &[u8],
+    ) -> Result<u32, Error> {
+        if frame.len() < ETH_HLEN || frame.len() > MAX_PKT_SIZE {
+            return Err(Error::Ring("a frame shorter than its header or too long"));
+        }
+        if !self.flow.as_ref().is_some_and(|flow| flow.open) {
+            return Err(Error::Ring("the TX flow ring is not open"));
+        }
+        let (pktid, address) = self.tx_pktids.alloc(alloc, Kind::Tx)?;
+        if let Some(buffer) = self.tx_pktids.buffer_mut(pktid) {
+            buffer.bytes_mut()[..frame.len()].copy_from_slice(frame);
+        }
+        // reserve_for_write on the flow ring, with one read-index refresh.
+        let mut start = None;
+        for retry in [false, true] {
+            let Some(flow) = self.flow.as_mut() else {
+                break;
+            };
+            let available = flow.ring.available();
+            if available > 1 {
+                start = Some(flow.ring.w_ptr);
+                flow.ring.w_ptr += 1;
+                if flow.ring.w_ptr == flow.ring.depth {
+                    flow.ring.w_ptr = 0;
+                }
+                break;
+            }
+            if retry {
+                break;
+            }
+            let at = flow.ring.r_idx_addr;
+            let r_ptr = self.indices.read(pcie, at)?;
+            if let Some(flow) = self.flow.as_mut() {
+                flow.ring.r_ptr = r_ptr;
+            }
+        }
+        let (Some(start), Some(flow)) = (start, self.flow.as_mut()) else {
+            self.tx_pktids.take(pktid, 0, 0);
+            return Err(Error::Ring("the TX flow ring is full"));
+        };
+        let post = tx_post(
+            ifidx,
+            pktid + 1,
+            frame[..ETH_HLEN].try_into().unwrap_or([0; ETH_HLEN]),
+            0,
+            address + ETH_HLEN as u64,
+            (frame.len() - ETH_HLEN) as u16,
+        );
+        flow.ring.item_mut(start)[..48].copy_from_slice(&post);
+        fence(Ordering::Release);
+        let (at, value) = (flow.ring.w_idx_addr, flow.ring.w_ptr);
+        self.indices.write(pcie, at, value)?;
+        pcie.reg_write32(H2D_MAILBOX_0, 1)?;
+        Ok(pktid)
+    }
+
+    /// `brcmf_msgbuf_delete_flowring`: the flow closed at once, and the
+    /// firmware asked to delete it. Its memory stays for the next flow.
+    pub fn delete_flowring<P: Pcie + ?Sized>(
+        &mut self,
+        pcie: &mut P,
+        ifidx: u8,
+    ) -> Result<(), Error> {
+        let Some(flow) = self.flow.as_mut() else {
+            return Ok(());
+        };
+        let was_created = flow.created;
+        flow.open = false;
+        flow.created = false;
+        if !was_created {
+            return Ok(());
+        }
+        let Some((start, _)) = self.reserve(pcie, CONTROL_SUBMIT, 1)? else {
+            return Err(Error::Ring("the control ring is full"));
+        };
+        let mut request = [0u8; 40];
+        request[0] = TYPE_FLOW_RING_DELETE;
+        request[1] = ifidx;
+        request[8..10].copy_from_slice(&FLOWRING_IDSTART.to_le_bytes());
+        self.rings[CONTROL_SUBMIT].item_mut(start)[..40].copy_from_slice(&request);
+        self.write_complete(pcie, CONTROL_SUBMIT)
+    }
+
+    /// The TX flow ring's item `index`.
+    pub fn flow_item(&self, index: u16) -> Option<Vec<u8>> {
+        let ring = &self.flow.as_ref()?.ring;
+        let at = usize::from(index) * usize::from(ring.item_len);
+        Some(ring.memory.bytes()[at..at + usize::from(ring.item_len)].to_vec())
+    }
+}
+
+/// `struct msgbuf_tx_flowring_create_req` (40 bytes).
+pub fn flowring_create(
+    ifidx: u8,
+    da: [u8; 6],
+    sa: [u8; 6],
+    tid: u8,
+    flow_ring_id: u16,
+    address: u64,
+) -> [u8; 40] {
+    let mut b = [0u8; 40];
+    b[0] = TYPE_FLOW_RING_CREATE;
+    b[1] = ifidx;
+    b[8..14].copy_from_slice(&da);
+    b[14..20].copy_from_slice(&sa);
+    b[20] = tid;
+    b[22..24].copy_from_slice(&flow_ring_id.to_le_bytes());
+    b[28..30].copy_from_slice(&TXFLOWRING_MAX_ITEM.to_le_bytes());
+    b[30..32].copy_from_slice(&TXFLOWRING_ITEMSIZE.to_le_bytes());
+    b[32..36].copy_from_slice(&(address as u32).to_le_bytes());
+    b[36..40].copy_from_slice(&((address >> 32) as u32).to_le_bytes());
+    b
+}
+
+/// `struct msgbuf_tx_msghdr` (48 bytes).
+pub fn tx_post(
+    ifidx: u8,
+    request_id: u32,
+    header: [u8; 14],
+    priority: u8,
+    data_address: u64,
+    data_len: u16,
+) -> [u8; 48] {
+    let mut b = [0u8; 48];
+    b[0] = TYPE_TX_POST;
+    b[1] = ifidx;
+    b[4..8].copy_from_slice(&request_id.to_le_bytes());
+    b[8..22].copy_from_slice(&header);
+    b[22] = PKT_FLAGS_FRAME_802_3 | (priority & 0x07) << PKT_FLAGS_PRIO_SHIFT;
+    b[23] = 1;
+    b[32..36].copy_from_slice(&(data_address as u32).to_le_bytes());
+    b[36..40].copy_from_slice(&((data_address >> 32) as u32).to_le_bytes());
+    b[42..44].copy_from_slice(&data_len.to_le_bytes());
+    b
 }
 
 /// `struct msgbuf_rx_bufpost` (32 bytes).

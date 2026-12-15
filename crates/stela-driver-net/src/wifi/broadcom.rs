@@ -15,9 +15,13 @@
 
 pub mod chip;
 pub mod erom;
+pub mod escan;
+pub mod fweh;
 pub mod fwil;
+pub mod join;
 pub mod msgbuf;
 pub mod pcie;
+pub mod station;
 
 /// `PCI_VENDOR_ID_BROADCOM`.
 pub const VENDOR: u16 = 0x14e4;

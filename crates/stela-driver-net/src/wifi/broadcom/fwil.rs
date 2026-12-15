@@ -343,4 +343,4 @@ pub fn config_dongle(c: &mut dyn Control) -> Result<(), Error> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

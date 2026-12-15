@@ -97,6 +97,9 @@ pub struct Model {
     pub answer: fn(u32, &[u8]) -> (i16, Vec<u8>),
     pub events: VecDeque<Vec<u8>>,
     pub frames: VecDeque<(Vec<u8>, u16)>,
+    pub tx_written: u16,
+    pub flow: Option<(u64, u16)>,
+    pub sent: Vec<(u32, Vec<u8>)>,
 }
 
 impl Model {
@@ -113,12 +116,16 @@ impl Model {
             answer,
             events: VecDeque::new(),
             frames: VecDeque::new(),
+            tx_written: 0,
+            flow: None,
+            sent: Vec::new(),
         }
     }
 
     fn complete(&mut self, dev: &mut Device, ring: u32, item: &[u8]) {
         let (written, depth, size) = match ring {
             2 => (&mut self.control_written, 64u16, 24usize),
+            3 => (&mut self.tx_written, 1024, 24),
             _ => (&mut self.rx_written, 1024, 40),
         };
         let base = ring_address(dev, ring);
@@ -180,10 +187,48 @@ impl Firmware for Model {
                     done[16..20].copy_from_slice(&cmd.to_le_bytes());
                     self.complete(dev, 2, &done);
                 }
+                TYPE_FLOW_RING_CREATE => {
+                    let id = le16(&item, 22);
+                    self.flow = Some((addr64(&item, 32), 0));
+                    let mut done = [0u8; 24];
+                    done[0] = TYPE_FLOW_RING_CREATE_CMPLT;
+                    done[10..12].copy_from_slice(&id.to_le_bytes());
+                    self.complete(dev, 2, &done);
+                }
+                TYPE_FLOW_RING_DELETE => {
+                    let id = le16(&item, 8);
+                    self.flow = None;
+                    let mut done = [0u8; 24];
+                    done[0] = TYPE_FLOW_RING_DELETE_CMPLT;
+                    done[10..12].copy_from_slice(&id.to_le_bytes());
+                    self.complete(dev, 2, &done);
+                }
                 other => panic!("unexpected control message {other}"),
             }
         }
         set_tcm16(dev, H2D_R, self.read);
+        // The TX flow ring (flow 0, after the two common H2D rings).
+        if let Some((base, mut read)) = self.flow {
+            let w = tcm16(dev, H2D_W + 8);
+            while read != w {
+                // SAFETY: the flow ring's memory.
+                let item = unsafe { host(base + u64::from(read) * 48, 48) }.to_vec();
+                read = (read + 1) % 512;
+                let len = usize::from(le16(&item, 42));
+                // SAFETY: the posted frame body.
+                let body = unsafe { host(addr64(&item, 32), len) }.to_vec();
+                let mut frame = item[8..22].to_vec();
+                frame.extend_from_slice(&body);
+                self.sent.push((le32(&item, 4), frame));
+                let mut done = [0u8; 24];
+                done[0] = TYPE_TX_STATUS;
+                done[4..8].copy_from_slice(&item[4..8]);
+                done[10..12].copy_from_slice(&2u16.to_le_bytes());
+                self.complete(dev, 3, &done);
+            }
+            set_tcm16(dev, H2D_R + 8, read);
+            self.flow = Some((base, read));
+        }
         while let Some(event) = self.events.pop_front() {
             let (id, address) = self.event_bufs.pop_front().unwrap();
             // SAFETY: a posted event buffer.
@@ -499,4 +544,88 @@ fn the_console_gives_whole_lines() {
         msgbuf.console_lines(&mut dev).unwrap(),
         ["CONSOLE: partial"]
     );
+}
+
+/// The station's frames reach the firmware through its flow ring.
+pub struct Shared2(pub alloc::rc::Rc<core::cell::RefCell<Model>>);
+
+impl Firmware for Shared2 {
+    fn step(&mut self, device: &mut Device) {
+        self.0.borrow_mut().step(device);
+    }
+}
+
+#[test]
+fn the_flow_ring_is_created_then_carries_frames_and_their_status() {
+    let (mut dev, mut dma, mut msgbuf) = attached(7);
+    let model = alloc::rc::Rc::new(core::cell::RefCell::new(Model::new(echo)));
+    dev.firmware = Some(Box::new(Shared2(model.clone())));
+    dev.on_delay();
+    let ap = [2, 0x11, 0x22, 0x33, 0x44, 0x55];
+    let us = [0, 0x90, 0x4c, 0x12, 0x34, 0x56];
+    let frame: Vec<u8> = ap
+        .iter()
+        .chain(us.iter())
+        .chain([0x88, 0x8e].iter())
+        .chain(b"eapol-key".iter())
+        .copied()
+        .collect();
+    assert_eq!(
+        msgbuf.transmit(&mut dev, &mut *dma, 0, &frame),
+        Err(Error::Ring("the TX flow ring is not open"))
+    );
+    dev.ops.clear();
+    msgbuf
+        .create_flowring(&mut dev, &mut *dma, 0, ap, us)
+        .unwrap();
+    // Both flow indices zeroed, then the request and its doorbell.
+    assert_eq!(
+        dev.ops[..4],
+        [
+            Op::TcmW16(H2D_R + 8, 0),
+            Op::TcmW16(H2D_W + 8, 0),
+            Op::TcmW16(H2D_W, 17),
+            Op::RegW(PCIE2.base + 0x140, 1),
+        ]
+    );
+    let address = msgbuf.flow.as_ref().unwrap().ring.bus_address();
+    assert_eq!(
+        msgbuf.ring_item(CONTROL_SUBMIT, 16)[..40],
+        flowring_create(0, ap, us, 0, 2, address)
+    );
+    assert_eq!(
+        flowring_create(0, ap, us, 0, 2, 0x1_0000_0040)[..],
+        [
+            3, 0, 0, 0, 0, 0, 0, 0, // header
+            2, 0x11, 0x22, 0x33, 0x44, 0x55, 0, 0x90, 0x4c, 0x12, 0x34, 0x56, // da, sa
+            0, 0, 2, 0, 0, 0, 0, 0, // tid, if_flags, flow_ring_id, tc, priority, int_vector
+            0, 2, 48, 0, 0x40, 0, 0, 0, 1, 0, 0, 0, // max_items 512, len_item 48, address
+        ]
+    );
+    dev.on_delay();
+    while msgbuf.next(&mut dev, &mut *dma).unwrap().is_some() {}
+    assert!(msgbuf.flow.as_ref().unwrap().open);
+    let pktid = msgbuf.transmit(&mut dev, &mut *dma, 0, &frame).unwrap();
+    assert_eq!(pktid, 1);
+    let post = msgbuf.flow_item(0).unwrap();
+    assert_eq!(post[..8], [0x0F, 0, 0, 0, 2, 0, 0, 0]);
+    assert_eq!(post[8..22], frame[..14]);
+    assert_eq!((post[22], post[23]), (1, 1));
+    assert_eq!(post[42..44], [9, 0]);
+    dev.on_delay();
+    assert_eq!(model.borrow().sent, [(2, frame.clone())]);
+    let mut status = None;
+    while let Some(message) = msgbuf.next(&mut dev, &mut *dma).unwrap() {
+        status = Some(message);
+    }
+    assert_eq!(
+        status,
+        Some(Message::TxStatus {
+            pktid: 1,
+            flow_ring_id: 2,
+            status: 0
+        })
+    );
+    // The buffer went back: the next frame takes ID 2 with the same buffer.
+    assert_eq!(msgbuf.transmit(&mut dev, &mut *dma, 0, &frame), Ok(2));
 }
