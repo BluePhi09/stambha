@@ -79,6 +79,14 @@ impl ParseState<'_> {
                     return Err(Error::DuplicateI915Guc);
                 }
             }
+            INTEL_GPU_DRIVER => {
+                let choice = value()
+                    .and_then(crate::intel_driver::Choice::parse)
+                    .ok_or(Error::IntelGpuDriver)?;
+                if options.intel_gpu_driver.replace(choice).is_some() {
+                    return Err(Error::DuplicateIntelGpuDriver);
+                }
+            }
             REFILL_CAP => {
                 let pages = value()
                     .and_then(|word| word.parse::<usize>().ok())

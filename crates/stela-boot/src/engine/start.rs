@@ -3930,6 +3930,11 @@ fn start_devices(
             #[cfg(feature = "intel")]
             {
                 gpu::intel_guc::set_setting(options.i915_guc());
+                // `--intel-gpu-driver xe`: before the census, so every
+                // choice of a stack, the claim's among them, sees it.
+                stela_drivers::gpu::i915::set_xe_in_place(
+                    options.intel_gpu_driver() == stela_boot_core::intel_driver::Choice::Xe,
+                );
                 gpu::intel_guc::set_earlier(handoff.intel_guc_earlier);
             }
             #[cfg(all(feature = "nvk", feature = "intel"))]

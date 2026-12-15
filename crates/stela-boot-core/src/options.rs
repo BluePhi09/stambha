@@ -499,6 +499,14 @@ pub const TLBI_KEEP: &str = "--tlbi-keep";
 /// never writes, so the options revision stays 13.
 pub const I915_GUC: &str = "--i915-guc";
 
+/// Which Linux driver drives an Intel GPU both i915 and xe take
+/// (`--intel-gpu-driver auto|i915|xe`, auto unless given): `xe` has xe drive
+/// a Tiger Lake to Meteor Lake or DG2 GPU in place of i915, an experiment
+/// upstream Linux allows only by force probe ([`crate::intel_driver`]). A
+/// hand-written opt-in for testing that setup never writes, so the options
+/// revision stays 13.
+pub const INTEL_GPU_DRIVER: &str = "--intel-gpu-driver";
+
 /// With `--tlbi-keep on`, also walk every entry verification keeps in full
 /// and drop it, counted as a mismatch, where the walk differs
 /// (`--tlbi-verify-check`): a debug safety mode, hand-written like
@@ -932,6 +940,9 @@ pub struct System {
     /// [`I915_GUC`]'s value, unset where the line has none
     /// ([`Self::i915_guc`]).
     pub i915_guc: Option<crate::intel_guc::Setting>,
+    /// [`INTEL_GPU_DRIVER`]'s value, unset where the line has none
+    /// ([`Self::intel_gpu_driver`]).
+    pub intel_gpu_driver: Option<crate::intel_driver::Choice>,
     /// Walk every entry a kept context's verification keeps in full as
     /// well ([`TLBI_VERIFY_CHECK`]).
     pub tlbi_verify_check: bool,
@@ -1145,6 +1156,7 @@ impl Default for System {
             keep_running_on_panic: false,
             tlbi_keep: None,
             i915_guc: None,
+            intel_gpu_driver: None,
             tlbi_verify_check: false,
             share_aliases: None,
             refill_cap: None,
@@ -1458,6 +1470,12 @@ impl System {
     /// Whether i915 may start an Intel GPU's GuC: `--i915-guc`, else auto.
     pub fn i915_guc(&self) -> crate::intel_guc::Setting {
         self.i915_guc.unwrap_or_default()
+    }
+
+    /// Which driver drives an Intel GPU both take: `--intel-gpu-driver`,
+    /// else auto.
+    pub fn intel_gpu_driver(&self) -> crate::intel_driver::Choice {
+        self.intel_gpu_driver.unwrap_or_default()
     }
 
     /// Whether tier 2 runs: `--tier2 on`, or `--tier2-check`.
@@ -1860,6 +1878,10 @@ impl fmt::Display for System {
             self.share_aliases.map(|on| if on { "on" } else { "off" }),
         )?;
         line.value(I915_GUC, self.i915_guc.map(crate::intel_guc::Setting::name))?;
+        line.value(
+            INTEL_GPU_DRIVER,
+            self.intel_gpu_driver.map(crate::intel_driver::Choice::name),
+        )?;
         line.value(REFILL_CAP, self.refill_cap)?;
         line.flag(CORE_TRIAL, self.core_trial)?;
         line.value(TIER2, self.tier2.map(|on| if on { "on" } else { "off" }))?;

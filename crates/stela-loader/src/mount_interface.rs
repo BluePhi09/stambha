@@ -82,6 +82,9 @@ pub const MARKER_BYTES: usize = MAGIC.len() + 4 * FIELDS;
 /// line setup writes holds it.
 /// So does the fork's `--i915-guc auto|off`, a hand-written override that
 /// starts i915 without its GuC: no line setup writes holds it.
+/// So does the fork's `--intel-gpu-driver auto|i915|xe`, a hand-written
+/// experiment that has xe drive an Intel GPU i915 drives by default: no line
+/// setup writes holds it.
 /// So does the fork's `--audio`, a hand-written opt-in that gives the guest
 /// a USB speaker on its native hub: no line setup writes holds it.
 /// So does the fork's `--refill-cap N`, a hand-written A/B setting of the

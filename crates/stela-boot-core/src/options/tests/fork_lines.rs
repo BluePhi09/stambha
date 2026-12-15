@@ -294,6 +294,23 @@ fn forks() -> [Fork; 27] {
             duplicate: Some(Error::DuplicateI915Guc),
         },
         Fork {
+            valid: &[
+                "--intel-gpu-driver auto",
+                "--intel-gpu-driver i915",
+                "--intel-gpu-driver xe",
+            ],
+            set: |o, t| {
+                o.intel_gpu_driver =
+                    crate::intel_driver::Choice::parse(&t["--intel-gpu-driver ".len()..])
+            },
+            bad: &[
+                ("--intel-gpu-driver", Error::IntelGpuDriver),
+                ("--intel-gpu-driver XE", Error::IntelGpuDriver),
+                ("--intel-gpu-driver amdgpu", Error::IntelGpuDriver),
+            ],
+            duplicate: Some(Error::DuplicateIntelGpuDriver),
+        },
+        Fork {
             valid: &["--audio"],
             set: |o, _| o.audio = true,
             bad: &[],
@@ -377,6 +394,11 @@ fn setup_lines_and_the_stick_s_choices_mean_what_they_meant() {
         assert!(options.host_cursor.is_none() && options.host_cursor());
         assert_eq!(options.i915_guc, None);
         assert_eq!(options.i915_guc(), crate::intel_guc::Setting::Auto);
+        assert_eq!(options.intel_gpu_driver, None);
+        assert_eq!(
+            options.intel_gpu_driver(),
+            crate::intel_driver::Choice::Auto
+        );
         // No line setup or the stick writes gives the guest a speaker;
         // the boot's defaults do (apply_feature_defaults).
         assert!(!options.audio && !options.no_audio && !options.no_bluetooth_lend);
