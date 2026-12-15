@@ -304,6 +304,10 @@ pub fn requirement(name: &str) -> Requirement<'_> {
 }
 
 /// BAR `index` of `bars` mapped uncached, with its address and length.
+#[expect(
+    clippy::result_large_err,
+    reason = "The shared error preserves exact source and cleanup causes without allocating on propagation."
+)]
 fn window(
     services: &dyn NativeServices,
     address: Address,
