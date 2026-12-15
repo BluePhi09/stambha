@@ -16,7 +16,18 @@
 //! messages: the 44-byte header ([`HEADER`]) then one Ethernet frame. A
 //! received transfer may batch several ([`decode`]); each sent frame is one
 //! message ([`encode`]).
-use crate::{block::BlockError, net::Mac};
+//!
+//! A device whose `max_transfer_size` is below a full frame gets a smaller
+//! frame size, as Linux lowers its MTU ([`frame_limit`]): the TCP maximum
+//! segment size of every SYN either way is lowered to fit
+//! ([`clamp_mss`]), since the guest's and the mount's MTU stay 1500.
+//! Linux's per-device quirks for the functions taken here are kept
+//! ([`quirks`]): a status notification read before each command's response
+//! (2Wire HomePortal 1000SW) and ZTE modems' bogus destination address.
+use crate::{
+    block::BlockError,
+    net::{MAX_FRAME, Mac},
+};
 use alloc::vec::Vec;
 
 /// The control interface's class, subclass and protocol triples Linux
@@ -28,6 +39,43 @@ pub const INTERFACES: [(u8, u8, u8); 3] =
 pub fn matches(class: u8, subclass: u8, protocol: u8) -> bool {
     INTERFACES.contains(&(class, subclass, protocol))
 }
+
+/// Linux `rndis_host`'s per-device `driver_info` data for a function taken
+/// here.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Quirks {
+    /// `RNDIS_DRIVER_DATA_POLL_STATUS`: each command waits for the
+    /// device's notification on its status endpoint before its response is
+    /// polled for ([`Channel::notification`]).
+    pub poll_status: bool,
+    /// `RNDIS_DRIVER_DATA_DST_MAC_FIXUP`: received frames with a locally
+    /// administered destination get the link's own address there
+    /// ([`fix_destination`]).
+    pub dst_mac_fixup: bool,
+}
+
+/// ZTE's USB vendor ID, whose WWAN modules Linux gives `zte_rndis_info`.
+pub const ZTE: u16 = 0x19d2;
+
+/// The quirks of `products[]` in Linux `rndis_host.c` for the device
+/// `vendor`:`product` whose control interface is `kind`: the 2Wire
+/// HomePortal 1000SW (1630:0042, 02/02/ff) polls its status, and ZTE's
+/// modules (19d2, e0/01/03 or 02/02/ff) fix the destination address. The
+/// rest of Linux's table (ActiveSync's ef/01/01, which is not taken here,
+/// OnePlus's receive aggregation, Telit's power management) changes nothing
+/// this driver does.
+pub fn quirks(vendor: u16, product: u16, kind: (u8, u8, u8)) -> Quirks {
+    Quirks {
+        poll_status: (vendor, product, kind) == (0x1630, 0x0042, (0x02, 0x02, 0xff)),
+        dst_mac_fixup: vendor == ZTE && matches!(kind, (0xe0, 0x01, 0x03) | (0x02, 0x02, 0xff)),
+    }
+}
+
+/// The notification a [`Quirks::poll_status`] device sends before each
+/// response, `struct usb_cdc_notification`, and how long it is waited for
+/// (Linux `RNDIS_CONTROL_TIMEOUT_MS`).
+pub const NOTIFICATION_BYTES: usize = 8;
+pub const NOTIFICATION_US: u64 = 5_000_000;
 
 pub const SEND_ENCAPSULATED_COMMAND: u8 = 0x00;
 pub const GET_ENCAPSULATED_RESPONSE: u8 = 0x01;
@@ -71,6 +119,108 @@ fn message(words: &[u32]) -> Vec<u8> {
     words.iter().flat_map(|word| word.to_le_bytes()).collect()
 }
 
+/// The largest Ethernet frame a device taking `max_transfer` bytes in one
+/// message carries: Linux sets `hard_mtu` to a `max_transfer_size` below its
+/// own, so its MTU becomes the transfer less [`HARD_HEADER`]; a frame is
+/// that plus its Ethernet header, at most [`MAX_FRAME`].
+pub fn frame_limit(max_transfer: usize) -> usize {
+    max_transfer.saturating_sub(HEADER).min(MAX_FRAME)
+}
+
+/// One's complement sum update of RFC 1624 eqn. 3, for one 16-bit word of
+/// a checksummed header changed from `old` to `new`.
+fn checksum_update(checksum: u16, old: u16, new: u16) -> u16 {
+    let mut sum = u32::from(!checksum) + u32::from(!old) + u32::from(new);
+    sum = (sum & 0xffff) + (sum >> 16);
+    sum = (sum & 0xffff) + (sum >> 16);
+    !(sum as u16)
+}
+
+/// Lower the maximum segment size option of a TCP SYN in the Ethernet
+/// `frame` (IPv4 without fragment offset, or IPv6 with TCP as its first
+/// next header) so a segment fits a `limit`-byte frame, fixing the TCP
+/// checksum; whether it changed. Linux lowers the interface MTU instead,
+/// from which its own TCP derives the segment size; neither the guest's
+/// nor the mount's stack knows this link's, so both ends of a connection
+/// are told in its handshake, as a router clamping the MSS does.
+pub fn clamp_mss(frame: &mut [u8], limit: usize) -> bool {
+    let Some(&[high, low]) = frame.get(12..14) else {
+        return false;
+    };
+    let (tcp, headers) = match u16::from_be_bytes([high, low]) {
+        0x0800 => {
+            let Some(&[version, ..]) = frame.get(14..34) else {
+                return false;
+            };
+            let length = usize::from(version & 0x0f) * 4;
+            let fragment = u16::from_be_bytes([frame[20], frame[21]]) & 0x1fff;
+            if version >> 4 != 4 || length < 20 || frame[23] != 6 || fragment != 0 {
+                return false;
+            }
+            (14 + length, 40)
+        }
+        0x86dd => {
+            if frame.len() < 54 || frame[14] >> 4 != 6 || frame[20] != 6 {
+                return false;
+            }
+            (54, 60)
+        }
+        _ => return false,
+    };
+    let Some(header) = frame.get(tcp..tcp + 20) else {
+        return false;
+    };
+    // SYN set, whether or not ACK is.
+    if header[13] & 0x02 == 0 {
+        return false;
+    }
+    let Some(most) = limit
+        .checked_sub(14 + headers)
+        .and_then(|most| u16::try_from(most).ok())
+    else {
+        return false;
+    };
+    let end = (tcp + usize::from(header[12] >> 4) * 4).min(frame.len());
+    let mut at = tcp + 20;
+    while at < end {
+        match frame[at] {
+            0 => return false,
+            1 => at += 1,
+            kind => {
+                let Some(&length) = frame.get(at + 1) else {
+                    return false;
+                };
+                let length = usize::from(length);
+                if length < 2 || at + length > end {
+                    return false;
+                }
+                if kind == 2 && length == 4 {
+                    let mss = u16::from_be_bytes([frame[at + 2], frame[at + 3]]);
+                    if mss <= most {
+                        return false;
+                    }
+                    frame[at + 2..at + 4].copy_from_slice(&most.to_be_bytes());
+                    let sum = u16::from_be_bytes([frame[tcp + 16], frame[tcp + 17]]);
+                    let sum = checksum_update(sum, mss, most);
+                    frame[tcp + 16..tcp + 18].copy_from_slice(&sum.to_be_bytes());
+                    return true;
+                }
+                at += length;
+            }
+        }
+    }
+    false
+}
+
+/// Linux `usbnet_cdc_zte_rx_fixup`: some ZTE modems (MF823, MF831, MF910)
+/// send frames to a static, bogus, locally administered destination, which
+/// becomes the link's own address `mac`.
+pub fn fix_destination(frame: &mut [u8], mac: Mac) {
+    if frame.len() >= 14 && frame[0] & 0x02 != 0 {
+        frame[..6].copy_from_slice(&mac.0);
+    }
+}
+
 /// The receive transfer size Linux `generic_rndis_bind` computes, and tells
 /// the device in INITIALIZE: [`HARD_MTU`] plus one more than the bulk OUT
 /// packet size, rounded down to a whole packet.
@@ -110,12 +260,21 @@ pub trait Channel {
     fn response(&mut self) -> Result<Vec<u8>, BlockError>;
     /// Wait [`POLL_US`] before the next poll.
     fn pause(&mut self) -> Result<(), BlockError>;
+    /// Read the device's [`NOTIFICATION_BYTES`] notification from its
+    /// status endpoint, waiting up to [`NOTIFICATION_US`], for a
+    /// [`Quirks::poll_status`] device; a failure fails the command, as in
+    /// Linux `rndis_command`.
+    fn notification(&mut self) -> Result<(), BlockError> {
+        Ok(())
+    }
 }
 
 /// One function's control conversation: Linux's transaction IDs, which start
-/// at 1 and skip 0.
+/// at 1 and skip 0, and whether each command waits for the device's
+/// notification ([`Quirks::poll_status`]).
 pub struct Conversation {
     xid: u32,
+    poll_status: bool,
 }
 
 impl Default for Conversation {
@@ -126,7 +285,18 @@ impl Default for Conversation {
 
 impl Conversation {
     pub fn new() -> Self {
-        Self { xid: 0 }
+        Self {
+            xid: 0,
+            poll_status: false,
+        }
+    }
+
+    /// A conversation with a device of `quirks`.
+    pub fn with(quirks: Quirks) -> Self {
+        Self {
+            poll_status: quirks.poll_status,
+            ..Self::new()
+        }
     }
 
     fn next(&mut self) -> u32 {
@@ -141,7 +311,8 @@ impl Conversation {
 
     /// Linux `rndis_command`: send `message` (its request ID filled in,
     /// except for HALT and RESET) and poll for its completion up to ten
-    /// times, 40 ms apart. A keepalive from the device is answered and an
+    /// times, 40 ms apart; a [`Quirks::poll_status`] device's notification
+    /// is read first. A keepalive from the device is answered and an
     /// indication skipped while waiting; a reply to another request, a
     /// failed poll (a stall: nothing ready yet) and anything else are
     /// polled past. The completion, at least 16 bytes, is returned when its
@@ -161,6 +332,9 @@ impl Conversation {
             xid
         };
         channel.send(&message)?;
+        if self.poll_status {
+            channel.notification()?;
+        }
         let completion = kind | MSG_COMPLETION;
         for _ in 0..POLLS {
             if let Ok(mut reply) = channel.response()
@@ -239,8 +413,8 @@ pub fn start(
     let max_transfer = word(&reply, 36)
         .ok_or(BlockError::Unsupported("RNDIS initialize answer too short"))?
         as usize;
-    // Linux lowers its MTU for a device below the full frame; here a frame
-    // above the device's size is refused when sent.
+    // Linux lowers its MTU for a device below the full frame
+    // ([`frame_limit`]), and refuses one that takes no frame at all.
     if max_transfer <= HARD_HEADER {
         return Err(BlockError::Unsupported(
             "RNDIS device takes no Ethernet frame",
@@ -327,4 +501,4 @@ pub fn decode(transfer: &[u8]) -> (Vec<&[u8]>, bool) {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

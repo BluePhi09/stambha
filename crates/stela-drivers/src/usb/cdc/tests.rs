@@ -49,6 +49,7 @@ fn poisoned_output_refuses_to_rewrite_the_active_dma_buffer() {
             id,
             binding: Binding {
                 model: Model::Ecm,
+                kind: (0x02, 0x06, 0x00),
                 control: 0,
                 data: 1,
                 alternate: 0,
@@ -1202,6 +1203,95 @@ fn rndis_phone_without_a_usable_address_gets_its_own_and_a_refusal_binds_nothing
         BlockError::Unsupported("RNDIS request refused")
     );
     assert_eq!(model.borrow().setup.len(), 3);
+}
+
+/// A device taking 600-byte transfers binds, as Linux binds it with a lower
+/// MTU: a frame above its 556 is refused, a SYN either way carries a
+/// segment size that fits, and a ZTE modem's frames to a bogus destination
+/// come in to the link's own address.
+#[test]
+fn rndis_device_with_small_transfers_binds_and_lowers_segment_sizes() {
+    use crate::net::{Link, MAX_FRAME, Mac};
+    use crate::usb::cdc::rndis::tests::{segment, tcp_checksum};
+    let mut dma = TestRegion::new(128 * 1024 * 8);
+    let (controller, model) = unconfigured_cancellation_controller_with_configurations(
+        &mut dma,
+        &[vec![9, 2, 9, 0, 0, 42, 0, 0x80, 50]],
+    );
+    let mac = [0x2a, 0x11, 0x22, 0x33, 0x44, 0x55];
+    for answer in [
+        completion(rndis::MSG_INIT, 1, &[1, 0, 1, 0, 1, 600, 0, 0, 0]),
+        query_answer(2, &0u32.to_le_bytes()),
+        query_answer(3, &mac),
+        completion(rndis::MSG_SET, 4, &[]),
+    ] {
+        model.borrow_mut().control_replies.push_back((GET, answer));
+    }
+    let shared = Rc::new(RefCell::new(controller));
+    let mut device = rndis_device(&shared, (0xe0, 1, 3), true);
+    device.descriptor[8..10].copy_from_slice(&rndis::ZTE.to_le_bytes());
+    let mut found = Found::default();
+    bind(&shared, device, &mut dma, &mut found);
+    assert!(found.failures.is_empty(), "{:?}", found.failures);
+    let link = &mut found.links[0];
+    assert_eq!(link.mac(), Mac(mac));
+    // MSS 1460 in the SYN out becomes 502, its checksum right.
+    let options = [2, 4, 0x05, 0xb4];
+    link.transmit(&segment(false, 0x02, &options)).unwrap();
+    let sent = model.borrow().outgoing[0].clone();
+    let (frames, damaged) = rndis::decode(&sent);
+    assert!(!damaged);
+    let frame = frames[0];
+    assert_eq!(frame[frame.len() - 2..], 502u16.to_be_bytes());
+    assert_eq!(tcp_checksum(frame), 0);
+    // A frame the phone's transfer cannot carry is refused; one that fits
+    // goes out.
+    assert!(link.transmit(&[0; 557]).is_err());
+    assert!(link.transmit(&[0; MAX_FRAME]).is_err());
+    link.transmit(&[0; 556]).unwrap();
+    // The SYN-ACK in: its MSS lowered for the guest's segments out, and
+    // ZTE's bogus destination replaced by the link's address.
+    let mut syn_ack = segment(false, 0x12, &options);
+    syn_ack[..6].copy_from_slice(&[0x36, 0x4b, 0x50, 0xb7, 0xef, 0xda]);
+    model.borrow_mut().push_acl(rndis_packet(&syn_ack));
+    let received = link.receive().unwrap().unwrap();
+    assert_eq!(received[..6], mac);
+    assert_eq!(received[received.len() - 2..], 502u16.to_be_bytes());
+    assert_eq!(tcp_checksum(&received), 0);
+}
+
+/// The 2Wire HomePortal 1000SW answers each command only after its status
+/// endpoint's notification is read, which Linux reads before polling
+/// (`RNDIS_DRIVER_DATA_POLL_STATUS`): every command's notification is
+/// taken, and the device binds.
+#[test]
+fn rndis_device_polling_its_status_reads_a_notification_per_command() {
+    let mut dma = TestRegion::new(128 * 1024 * 8);
+    let (controller, model) = unconfigured_cancellation_controller_with_configurations(
+        &mut dma,
+        &[vec![9, 2, 9, 0, 0, 42, 0, 0x80, 50]],
+    );
+    rndis_answers(&model, [0x2a, 0x11, 0x22, 0x33, 0x44, 0x55]);
+    // RESPONSE_AVAILABLE, one per command; the interrupt IN is DCI 3.
+    let available = vec![0xa1, 0x01, 0, 0, 0, 0, 0, 0];
+    model
+        .borrow_mut()
+        .extend_bulk(3, vec![available.clone(); 4]);
+    let shared = Rc::new(RefCell::new(controller));
+    let mut device = rndis_device(&shared, (0x02, 0x02, 0xff), true);
+    device.descriptor[8..12].copy_from_slice(&[0x30, 0x16, 0x42, 0x00]);
+    let mut found = Found::default();
+    bind(&shared, device, &mut dma, &mut found);
+    assert!(found.failures.is_empty(), "{:?}", found.failures);
+    assert_eq!(found.links.len(), 1);
+    assert!(
+        model
+            .borrow()
+            .incoming_bulk
+            .get(&3)
+            .is_none_or(|left| left.is_empty()),
+        "each command took its notification"
+    );
 }
 
 #[test]

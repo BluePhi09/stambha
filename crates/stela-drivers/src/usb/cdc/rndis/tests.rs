@@ -120,20 +120,232 @@ struct Script {
     sent: Vec<Vec<u8>>,
     answers: VecDeque<Result<Vec<u8>, BlockError>>,
     pauses: usize,
+    /// Each send, response and notification, in order.
+    steps: Vec<&'static str>,
+    /// What each notification read gives; none waiting is a timeout.
+    notifications: VecDeque<Result<(), BlockError>>,
 }
 
 impl Channel for Script {
     fn send(&mut self, message: &[u8]) -> Result<(), BlockError> {
+        self.steps.push("send");
         self.sent.push(message.to_vec());
         Ok(())
     }
     fn response(&mut self) -> Result<Vec<u8>, BlockError> {
+        self.steps.push("response");
         self.answers.pop_front().unwrap_or(Err(BlockError::Timeout))
     }
     fn pause(&mut self) -> Result<(), BlockError> {
         self.pauses += 1;
         Ok(())
     }
+    fn notification(&mut self) -> Result<(), BlockError> {
+        self.steps.push("notification");
+        self.notifications
+            .pop_front()
+            .unwrap_or(Err(BlockError::Timeout))
+    }
+}
+
+/// Linux's table: the 2Wire HomePortal 1000SW polls its status, ZTE's
+/// modules on either control interface fix the destination, and every
+/// other phone has neither.
+#[test]
+fn quirks_are_linux_rndis_host_s_per_device_data() {
+    let acm = (0x02, 0x02, 0xff);
+    let tethering = (0xe0, 0x01, 0x03);
+    assert_eq!(
+        quirks(0x1630, 0x0042, acm),
+        Quirks {
+            poll_status: true,
+            dst_mac_fixup: false
+        }
+    );
+    assert_eq!(quirks(0x1630, 0x0042, tethering), Quirks::default());
+    assert_eq!(quirks(0x1630, 0x0043, acm), Quirks::default());
+    for kind in [acm, tethering] {
+        assert_eq!(
+            quirks(ZTE, 0x1225, kind),
+            Quirks {
+                poll_status: false,
+                dst_mac_fixup: true
+            }
+        );
+    }
+    assert_eq!(quirks(ZTE, 0x1225, (0xef, 0x04, 0x01)), Quirks::default());
+    assert_eq!(quirks(0x04e8, 0x6863, tethering), Quirks::default());
+}
+
+/// A polling device's notification is read after each command is sent and
+/// before its response is asked for, as in Linux `rndis_command`; one that
+/// never comes fails the command, and no other device reads one.
+#[test]
+fn a_polling_device_s_notification_comes_between_command_and_response() {
+    let polling = Quirks {
+        poll_status: true,
+        dst_mac_fixup: false,
+    };
+    let mut script = Script::default();
+    script.notifications.push_back(Ok(()));
+    script.answers.push_back(Ok(init_complete(1, 1580)));
+    let reply = Conversation::with(polling)
+        .command(&mut script, initialize(0, 2048))
+        .unwrap();
+    assert_eq!(reply, init_complete(1, 1580));
+    assert_eq!(script.steps, ["send", "notification", "response"]);
+    let mut silent = Script::default();
+    silent.answers.push_back(Ok(init_complete(1, 1580)));
+    assert_eq!(
+        Conversation::with(polling).command(&mut silent, initialize(0, 2048)),
+        Err(BlockError::Timeout)
+    );
+    assert_eq!(silent.steps, ["send", "notification"]);
+    let mut plain = Script::default();
+    plain.answers.push_back(Ok(init_complete(1, 1580)));
+    Conversation::with(Quirks::default())
+        .command(&mut plain, initialize(0, 2048))
+        .unwrap();
+    assert_eq!(plain.steps, ["send", "response"]);
+}
+
+/// Linux's `hard_mtu`: a device below a full frame carries frames of its
+/// transfer less the packet header; a full one carries every frame.
+#[test]
+fn the_frame_limit_follows_a_small_max_transfer_size() {
+    assert_eq!(frame_limit(1580), MAX_FRAME);
+    assert_eq!(frame_limit(1558), MAX_FRAME);
+    assert_eq!(frame_limit(1557), 1513);
+    assert_eq!(frame_limit(600), 556);
+    // A device that small binds; one taking no frame does not.
+    let mut script = Script::default();
+    script.answers.extend([
+        Ok(init_complete(1, 600)),
+        Ok(query_complete(2, &0u32.to_le_bytes())),
+        Ok(query_complete(3, &[2, 0, 0, 0, 0, 1])),
+    ]);
+    let started = start(&mut Conversation::new(), &mut script, 2048).unwrap();
+    assert_eq!(started.max_transfer, 600);
+}
+
+/// The one's complement sum of `bytes`, as an Internet checksum adds them.
+fn sum(bytes: &[u8], mut total: u32) -> u32 {
+    for pair in bytes.chunks(2) {
+        total += u32::from(u16::from_be_bytes([pair[0], *pair.get(1).unwrap_or(&0)]));
+    }
+    total
+}
+
+fn fold(mut total: u32) -> u16 {
+    while total > 0xffff {
+        total = (total & 0xffff) + (total >> 16);
+    }
+    !(total as u16)
+}
+
+/// A TCP segment's checksum over its pseudo-header and itself.
+pub(crate) fn tcp_checksum(frame: &[u8]) -> u16 {
+    let (pseudo, tcp) = match frame[12..14] {
+        [0x08, 0x00] => {
+            let tcp = 14 + usize::from(frame[14] & 0x0f) * 4;
+            let length = (frame.len() - tcp) as u32;
+            (sum(&frame[26..34], 6 + length), tcp)
+        }
+        _ => {
+            let length = (frame.len() - 54) as u32;
+            (sum(&frame[22..54], 6 + length), 54)
+        }
+    };
+    fold(sum(&frame[tcp..], pseudo))
+}
+
+/// An Ethernet frame holding a TCP segment with `flags`, its options
+/// `options` and no payload, over IPv4 or IPv6, its checksum right.
+pub(crate) fn segment(ipv6: bool, flags: u8, options: &[u8]) -> Vec<u8> {
+    let mut frame = vec![0x02, 0, 0, 0, 0, 1, 0x02, 0, 0, 0, 0, 2];
+    let tcp_length = 20 + options.len();
+    if ipv6 {
+        frame.extend_from_slice(&[0x86, 0xdd, 0x60, 0, 0, 0]);
+        frame.extend_from_slice(&(tcp_length as u16).to_be_bytes());
+        frame.extend_from_slice(&[6, 64]);
+        frame.extend((0..32).map(|byte| byte as u8));
+    } else {
+        frame.extend_from_slice(&[0x08, 0x00, 0x45, 0]);
+        frame.extend_from_slice(&((20 + tcp_length) as u16).to_be_bytes());
+        frame.extend_from_slice(&[0, 0, 0x40, 0, 64, 6, 0, 0, 192, 168, 42, 129, 1, 1, 1, 1]);
+    }
+    frame.extend_from_slice(&[0x9c, 0x40, 0, 80, 0, 0, 0, 1, 0, 0, 0, 0]);
+    frame.push((tcp_length as u8 / 4) << 4);
+    frame.extend_from_slice(&[flags, 0xff, 0xff, 0, 0, 0, 0]);
+    frame.extend_from_slice(options);
+    let tcp = frame.len() - tcp_length;
+    let checksum = tcp_checksum(&frame);
+    frame[tcp + 16..tcp + 18].copy_from_slice(&checksum.to_be_bytes());
+    assert_eq!(tcp_checksum(&frame), 0);
+    frame
+}
+
+/// A SYN's segment size above what the phone's frame carries is lowered
+/// over IPv4 and IPv6 with its checksum still right, past other options;
+/// one already small enough, a segment without SYN and a frame that is not
+/// TCP are left alone.
+#[test]
+fn a_syn_s_segment_size_is_lowered_to_the_phone_s_frame() {
+    // NOP, NOP, SACK permitted, then MSS 1460.
+    let options = [1, 1, 4, 2, 2, 4, 0x05, 0xb4];
+    for (ipv6, flags, expected) in [
+        (false, 0x02, 556 - 54),
+        (false, 0x12, 556 - 54),
+        (true, 0x02, 556 - 74),
+    ] {
+        let mut frame = segment(ipv6, flags, &options);
+        assert!(clamp_mss(&mut frame, 556));
+        let tcp = frame.len() - 28;
+        assert_eq!(
+            u16::from_be_bytes([frame[tcp + 26], frame[tcp + 27]]),
+            expected
+        );
+        assert_eq!(tcp_checksum(&frame), 0, "the checksum stays right");
+    }
+    for (frame, limit) in [
+        (segment(false, 0x02, &options), MAX_FRAME),
+        (segment(false, 0x10, &options), 556),
+        (segment(false, 0x02, &[2, 4, 0x01, 0x00]), 556),
+        (segment(false, 0x02, &[]), 556),
+    ] {
+        let mut copy = frame.clone();
+        assert!(!clamp_mss(&mut copy, limit));
+        assert_eq!(copy, frame);
+    }
+    let mut arp = segment(false, 0x02, &options);
+    arp[12..14].copy_from_slice(&[0x08, 0x06]);
+    assert!(!clamp_mss(&mut arp.clone(), 556));
+    // A malformed option length ends the walk without a change.
+    let mut broken = segment(false, 0x02, &[1, 9, 0, 0, 2, 4, 5, 0xb4]);
+    let before = broken.clone();
+    assert!(!clamp_mss(&mut broken, 556));
+    assert_eq!(broken, before);
+    // A truncated frame is not read past its end.
+    let mut short = segment(false, 0x02, &options);
+    short.truncate(40);
+    assert!(!clamp_mss(&mut short, 556));
+}
+
+/// Linux `usbnet_cdc_zte_rx_fixup`: a locally administered destination
+/// becomes the link's address; any other, and a runt, stays.
+#[test]
+fn a_zte_modem_s_bogus_destination_becomes_the_link_s_address() {
+    let mac = Mac([0x2a, 1, 2, 3, 4, 5]);
+    let mut bogus = vec![0x36, 0x4b, 0x50, 0xb7, 0xef, 0xda, 0, 0, 0, 0, 0, 1, 8, 0];
+    fix_destination(&mut bogus, mac);
+    assert_eq!(bogus[..6], mac.0);
+    let mut global = vec![0x00, 0x1e, 0x10, 1, 2, 3, 0, 0, 0, 0, 0, 1, 8, 0];
+    let before = global.clone();
+    fix_destination(&mut global, mac);
+    assert_eq!(global, before);
+    let mut runt = vec![0x02; 13];
+    fix_destination(&mut runt, mac);
+    assert_eq!(runt, vec![0x02; 13]);
 }
 
 fn completion(kind: u32, xid: u32, status: u32, rest: &[u32]) -> Vec<u8> {

@@ -108,14 +108,17 @@ enum Framing {
     /// NTB16 blocks, with the next OUT block's wSequence.
     Ncm(ntb::Parameters, u16),
     /// RNDIS packet messages, none longer than the device's
-    /// `max_transfer_size`.
-    Rndis(usize),
+    /// `max_transfer_size`, and the device's Linux quirks.
+    Rndis(usize, rndis::Quirks),
 }
 
 /// The interfaces and endpoints one adapter uses.
 #[derive(Clone, Debug)]
 pub struct Binding {
     model: Model,
+    /// The control interface's class, subclass and protocol, which name
+    /// an RNDIS device's quirks with its IDs ([`rndis::quirks`]).
+    kind: (u8, u8, u8),
     control: u8,
     data: u8,
     alternate: u8,
@@ -202,6 +205,7 @@ pub(super) fn plan(interface: &Interface, all: &[Interface]) -> Result<Plan, &'s
     }
     Ok(Plan::Ethernet(Binding {
         model,
+        kind: (interface.class, interface.subclass, interface.protocol),
         control: interface.number,
         data,
         alternate: setting.alternate,
@@ -218,6 +222,9 @@ struct Encapsulated<'a> {
     host: &'a mut Controller,
     id: SlotId,
     control: u16,
+    /// The status endpoint and a buffer for its notification, for a
+    /// device whose commands wait for one ([`rndis::Quirks::poll_status`]).
+    notify: Option<(u8, u64)>,
 }
 
 impl rndis::Channel for Encapsulated<'_> {
@@ -250,6 +257,22 @@ impl rndis::Channel for Encapsulated<'_> {
 
     fn pause(&mut self) -> Result<(), BlockError> {
         self.host.minimum_wait(rndis::POLL_US)
+    }
+
+    /// Linux `rndis_command`'s `usb_interrupt_msg` on the status endpoint.
+    fn notification(&mut self) -> Result<(), BlockError> {
+        let Some((dci, buffer)) = self.notify else {
+            return Ok(());
+        };
+        self.host
+            .device(self.id)?
+            .transfer(
+                dci,
+                buffer,
+                rndis::NOTIFICATION_BYTES,
+                rndis::NOTIFICATION_US,
+            )
+            .map(|_| ())
     }
 }
 
@@ -327,14 +350,32 @@ impl UsbNet {
         binding: Binding,
         dma: &mut dyn DmaAllocator,
     ) -> Result<Self, BlockError> {
-        let mut conversation = rndis::Conversation::new();
+        let quirks = rndis::quirks(
+            u16::from_le_bytes([device.descriptor[8], device.descriptor[9]]),
+            u16::from_le_bytes([device.descriptor[10], device.descriptor[11]]),
+            binding.kind,
+        );
+        let mut conversation = rndis::Conversation::with(quirks);
         let rndis_receive = rndis::receive_size(binding.output.max_packet);
+        // An RNDIS function's status buffer comes before its control
+        // channel, which a device polling its status reads notifications
+        // into; every other model's after its own requests, as before.
+        let early_status = match binding.model {
+            Model::Rndis => Some(dma.allocate(64, 64)?),
+            _ => None,
+        };
+        let notify = binding
+            .notify
+            .filter(|_| quirks.poll_status)
+            .zip(early_status.as_ref())
+            .map(|(endpoint, status)| (endpoint.dci(), status.physical()));
         let (mac, framing) = if let Model::Rndis = binding.model {
             let mut host = controller.borrow_mut();
             let mut channel = Encapsulated {
                 host: &mut host,
                 id: device.id,
                 control: u16::from(binding.control),
+                notify,
             };
             let started = rndis::start(&mut conversation, &mut channel, rndis_receive)?;
             // Like the iPhone's: a phone naming no usable unicast address
@@ -343,7 +384,7 @@ impl UsbNet {
                 true => started.mac,
                 false => Mac::random(device.location.as_bytes()),
             };
-            (mac, Framing::Rndis(started.max_transfer))
+            (mac, Framing::Rndis(started.max_transfer, quirks))
         } else {
             let mut host = controller.borrow_mut();
             let mut c = host.device(device.id)?;
@@ -410,7 +451,7 @@ impl UsbNet {
         };
         let (receive_bytes, send_bytes) = match &framing {
             Framing::Ecm => (FRAME_BYTES, FRAME_BYTES),
-            Framing::Rndis(_) => (rndis_receive, FRAME_BYTES),
+            Framing::Rndis(..) => (rndis_receive, FRAME_BYTES),
             Framing::Ncm(parameters, _) => (
                 parameters.in_max,
                 parameters
@@ -431,7 +472,10 @@ impl UsbNet {
             .ok_or(BlockError::NoDmaMemory)?;
         let receive = dma.allocate(receive_bytes, receive_align)?;
         let send = dma.allocate(send_bytes, send_align)?;
-        let status = dma.allocate(64, 64)?;
+        let status = match early_status {
+            Some(status) => status,
+            None => dma.allocate(64, 64)?,
+        };
         // Do not activate the data setting if any bounded DMA allocation failed.
         {
             let mut host = controller.borrow_mut();
@@ -456,6 +500,7 @@ impl UsbNet {
                         host: &mut host,
                         id: device.id,
                         control,
+                        notify,
                     };
                     rndis::filter(&mut conversation, &mut channel)?;
                     false
@@ -702,8 +747,17 @@ impl Link for UsbNet {
                 self.send.bytes_mut()[..block.len()].copy_from_slice(&block);
                 (block.len(), Some(parameters.out_max))
             }
-            Framing::Rndis(max_transfer) => {
-                let length = rndis::encode(frame, self.send.bytes_mut())
+            Framing::Rndis(max_transfer, _) => {
+                let limit = rndis::frame_limit(*max_transfer);
+                let send = self.send.bytes_mut();
+                // A SYN's segment size is lowered to the phone's frame
+                // first, so its connection never sends a frame above it.
+                let length = rndis::encode(frame, send)
+                    .inspect(|length| {
+                        if limit < MAX_FRAME {
+                            rndis::clamp_mss(&mut send[rndis::HEADER..*length], limit);
+                        }
+                    })
                     .filter(|length| *length <= *max_transfer)
                     .ok_or_else(|| {
                         LinkError::Adapter(String::from(
@@ -779,7 +833,7 @@ impl Link for UsbNet {
             Framing::Ncm(..) => ntb::decode(bytes).ok(),
             // rndis_rx_fixup keeps the frames before a damaged message
             // and counts the rest as one error.
-            Framing::Rndis(_) => {
+            Framing::Rndis(..) => {
                 let (frames, damaged) = rndis::decode(bytes);
                 if damaged {
                     self.rx_dropped = self.rx_dropped.saturating_add(1);
@@ -797,7 +851,17 @@ impl Link for UsbNet {
             if frame.len() > MAX_FRAME {
                 self.rx_dropped = self.rx_dropped.saturating_add(1);
             } else if !frame.is_empty() {
-                self.pending.push_back(frame.to_vec());
+                let mut frame = frame.to_vec();
+                if let Framing::Rndis(max_transfer, quirks) = self.framing {
+                    let limit = rndis::frame_limit(max_transfer);
+                    if limit < MAX_FRAME {
+                        rndis::clamp_mss(&mut frame, limit);
+                    }
+                    if quirks.dst_mac_fixup {
+                        rndis::fix_destination(&mut frame, self.mac);
+                    }
+                }
+                self.pending.push_back(frame);
             }
         }
         Ok(self.pending.pop_front())
