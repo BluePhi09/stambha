@@ -855,9 +855,13 @@ impl Requested {
         }
         for request in &self.unpinned {
             lines.push(format!(
-                "the last boot asked for {}, which Stambha has no pinned source for; the device \
-                 stays off",
-                describe(request)
+                "the last boot asked for {}, which Stambha has no pinned source for; {}",
+                describe(request),
+                if request.optional() {
+                    "it is optional, and the device runs without it"
+                } else {
+                    "the device stays off"
+                }
             ));
         }
         lines
