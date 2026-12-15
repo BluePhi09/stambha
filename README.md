@@ -11,7 +11,7 @@
 | 🖥️ **macOS on your PC** | Apple-silicon macOS boots, with NVIDIA GPU acceleration (GTX 16, RTX 20/30/40/50) |
 | ⚡ **About 1.5x faster than Stela 0.5.0** | Hundreds of translator and engine improvements, and Apple's matrix engine (AMX) running natively on your CPU |
 | 🛡️ **Steady** | No Wi-Fi freezes, laptop touchpads stay working, and a macOS crash stops cleanly with the log saved |
-| 📶 **macOS's own Wi-Fi menu** | Click the Wi-Fi icon, pick your network, type the password. Works on Realtek RTL8852CE, Intel AX201 and AX211. Experimental on Intel AX200/AX210/BE201, MediaTek MT7920/MT7921/MT7922/MT7925/MT7902 Realtek RTL8822CE/RTL8821CE/RTL8852BE and Broadcom BCM4350 (Dell DW1820A, WPA2 only) |
+| 📶 **macOS's own Wi-Fi menu** | Click the Wi-Fi icon, pick your network, type the password. Works on Realtek RTL8852CE, Intel AX201 and AX211. Experimental on Intel AX200/AX210/BE201, MediaTek MT7920/MT7921/MT7922/MT7925/MT7902, Realtek RTL8822CE/RTL8821CE/RTL8852BE and Broadcom BCM4350 (Dell DW1820A, WPA2 only) |
 | 🔊 **Sound and Bluetooth** | macOS plays through your PC's speakers or headphone jack, and pairs mice, keyboards, headphones and phones. Microphones don't work yet |
 | 💻 **Laptops** | Touchpad, battery, lid and brightness keys are on by default. Real sleep isn't here yet |
 | 🎮 **AMD & Intel graphics** | Experimental, in the same download: Radeon RX 6000 and RX 7000 cards boot macOS, and Intel Iris Xe and UHD built-in graphics reach the macOS desktop (RX 9000 in testing; early builds on Discord) |
@@ -48,7 +48,7 @@ Stuck? **[Join the Discord](https://discord.gg/M66z9fPJy5)**: help, hardware rep
 | Firmware | 64-bit UEFI with Secure Boot off |
 | GPU | NVIDIA GeForce GTX 16 or RTX 20/30/40/50 series. Laptops with a MUX switch: use dGPU-only mode. AMD and Intel: experimental |
 | Disk | NVMe, or SATA in AHCI mode, with **60 GB or more of unallocated space** (shrink a partition, leave the space empty) |
-| Network | Ethernet (Intel, Realtek, Broadcom, Aquantia, Qualcomm Atheros, common USB adapters) or Wi-Fi: Realtek RTL8852CE works, the other cards listed above should work. To install over Wi-Fi, pick a network in the boot menu first. Broadcom Wi-Fi: only the BCM4350 (DW1820A, 14e4:43a3), experimental and WPA2 only. No cable or Wi-Fi? Plug in an Android phone and turn on USB tethering before you start the PC (new, not yet tested on real phones). iPhone USB tethering: experimental, on by default: the iPhone must already trust this PC and have Personal Hotspot on before you start the PC; `--no-iphone-tethering` turns it off |
+| Network | Ethernet (Intel, Realtek, Broadcom, Aquantia, Qualcomm Atheros, common USB adapters) or Wi-Fi: Realtek RTL8852CE works, the other cards listed above should work. To install over Wi-Fi, pick a network in the boot menu first. Broadcom Wi-Fi: only the BCM4350 (DW1820A, 14e4:43a3), experimental and WPA2 only. No cable or Wi-Fi? Plug in an Android phone and turn on USB tethering before you start the PC (experimental, not yet tested on real phones). iPhone USB tethering: experimental, on by default: the iPhone must already trust this PC and have Personal Hotspot on before you start the PC; `--no-iphone-tethering` turns it off |
 | USB stick | 8 GB or more |
 
 </details>
