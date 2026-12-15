@@ -138,6 +138,7 @@ pub mod trx;
 pub mod txd;
 pub mod txpwr;
 pub mod txpwr_tables;
+pub mod variant;
 pub mod vif;
 
 pub use attach::{AttachError, attach};
