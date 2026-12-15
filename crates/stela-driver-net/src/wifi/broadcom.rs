@@ -3,8 +3,9 @@
 //! Broadcom FullMAC PCIe Wi-Fi (Linux brcmfmac), started with the BCM4350
 //! (PCI 14e4:43a3, the Dell DW1820A among others). Experimental groundwork:
 //! the exact PCI IDs taken, and the firmware file brcmfmac picks for the
-//! chip and its revision (`brcmf_pcie_fwnames`, `pcie.c:52-89`). Nothing
-//! here touches a device yet, and nothing starts one.
+//! chip and its revision (`brcmf_pcie_fwnames`, `pcie.c:52-89`), the chip's
+//! cores ([`chip`]) and its PCIe bring-up to running firmware ([`pcie`]).
+//! Nothing starts a device at boot yet.
 //!
 //! A FullMAC chip runs its own scan, join and roaming: the host speaks to
 //! its firmware through message rings in shared memory (`msgbuf`) with
@@ -12,7 +13,9 @@
 //! here has its frames built by the host. Its station is a new path into
 //! the connection keeper, planned in the 0.6.6 Wi-Fi report.
 
+pub mod chip;
 pub mod erom;
+pub mod pcie;
 
 /// `PCI_VENDOR_ID_BROADCOM`.
 pub const VENDOR: u16 = 0x14e4;
