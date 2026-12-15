@@ -78,8 +78,8 @@ pub fn wifi_starts(function: &crate::bus::pci::Identity) -> bool {
     let intel = cfg!(feature = "native-acpi")
         && function.vendor == 0x8086
         && crate::net::wifi::intel::identity::device(function.device).is_some();
-    // MT7921, MT7922 (ITTIM's 0b48:7922 among them) and MT7925; an MT7920
-    // has no chip there.
+    // MT7902, MT7920 (experimental), MT7921, MT7922 (ITTIM's 0b48:7922
+    // among them) and MT7925.
     let mt792x = crate::net::wifi::mediatek::identity::PciIdentity {
         vendor: function.vendor,
         device: function.device,

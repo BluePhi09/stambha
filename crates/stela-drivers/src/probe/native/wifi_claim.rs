@@ -50,6 +50,8 @@ pub enum Chip {
     Intel,
     /// A MediaTek MT7902 (`mediatek::identity::Chip::Mt7902`).
     Mt7902,
+    /// A MediaTek MT7920 (`mediatek::identity::Chip::Mt7920`).
+    Mt7920,
     /// A MediaTek MT7921 (`mediatek::identity::Chip::Mt7921`).
     Mt7921,
     /// A MediaTek MT7922 (`mediatek::identity::Chip::Mt7922`).
@@ -68,6 +70,7 @@ impl Chip {
         use crate::net::wifi::mediatek::identity::Chip as Mediatek;
         match chip {
             Mediatek::Mt7902 => Self::Mt7902,
+            Mediatek::Mt7920 => Self::Mt7920,
             Mediatek::Mt7921 => Self::Mt7921,
             Mediatek::Mt7922 => Self::Mt7922,
             Mediatek::Mt7925 => Self::Mt7925,
@@ -79,6 +82,7 @@ impl Chip {
         match self {
             Self::Intel => "Intel Wi-Fi",
             Self::Mt7902 => "MT7902",
+            Self::Mt7920 => "MT7920",
             Self::Mt7921 => "MT7921",
             Self::Mt7922 => "MT7922",
             Self::Mt7925 => "MT7925",

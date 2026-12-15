@@ -3740,6 +3740,7 @@ mod tests {
         let mut started = alloc::vec![(0x14c3, 0x7925, Kind::MediatekWifi)];
         for (vendor, device) in [
             (0x14c3, 0x0717),
+            (0x14c3, 0x7920),
             (0x14c3, 0x7961),
             (0x14c3, 0x0608),
             (0x14c3, 0x7922),
@@ -3771,10 +3772,9 @@ mod tests {
                 "8086:{device:04x}"
             );
         }
-        // MT7920 and an Intel 9000-series radio route to a driver that
-        // refuses them; a Wi-Fi ID of another class is no Wi-Fi.
+        // An Intel 9000-series radio routes to a driver that refuses it; a
+        // Wi-Fi ID of another class is no Wi-Fi.
         for (vendor, device, class) in [
-            (0x14c3, 0x7920, [2, 0x80, 0]),
             (0x8086, 0x9df0, [2, 0x80, 0]),
             (0x10ec, 0xc852, [2, 0, 0]),
             (0x14c3, 0x7925, [2, 0, 0]),
