@@ -229,6 +229,10 @@ pub(super) fn plan_with_controller(
             .map_err(|_| "unsupported or malformed UAC2 function descriptors"),
         storage::CLASS => storage::plan(device, interface, all, controller),
         hid::CLASS => hid::plan(interface),
+        // A phone's RNDIS tethering, before the Bluetooth class (e0) it shares.
+        _ if cdc::rndis::matches(interface.class, interface.subclass, interface.protocol) => {
+            cdc::plan(interface, all)
+        }
         cdc::COMMUNICATIONS => cdc::plan(interface, all),
         bluetooth::CLASS => bluetooth::Binding::new(device, interface).map(Plan::Bluetooth),
         // Without `--iphone-tethering` no driver takes the interface.
@@ -361,6 +365,7 @@ pub(super) fn select_with_controller(
         let mut uas_count = 0;
         let mut asix = false;
         let mut cdc = false;
+        let mut rndis = false;
         let mut endpoints = Vec::new();
         let mut claimed = Vec::new();
         for interface in all.iter().filter(|i| primary(i)) {
@@ -373,7 +378,8 @@ pub(super) fn select_with_controller(
                     vendor_ethernet |= binding.observed_vendor();
                     asix |= binding.asix_candidate();
                 }
-                cdc |= matches!(&binding, Plan::Ethernet(_));
+                cdc |= matches!(&binding, Plan::Ethernet(binding) if !binding.rndis());
+                rndis |= matches!(&binding, Plan::Ethernet(binding) if binding.rndis());
                 uas_count +=
                     usize::from(matches!(&binding, Plan::Storage(binding) if binding.uas()));
                 for (number, alternate) in binding.settings(interface.number) {
@@ -392,7 +398,7 @@ pub(super) fn select_with_controller(
             }
         }
         active_settings(&all, &claimed)?;
-        candidates.push((index, (count, vendor_ethernet, uas_count), asix, cdc));
+        candidates.push((index, (count, vendor_ethernet, uas_count), asix, cdc, rndis));
     }
     let maximum = candidates
         .iter()
@@ -408,6 +414,12 @@ pub(super) fn select_with_controller(
     // over an ASIX-only candidate; unrelated configurations still tie normally.
     if !maximum.1 && finalists.iter().any(|candidate| candidate.3) {
         finalists.retain(|candidate| !candidate.2 || candidate.3);
+    }
+    // A device offering standard CDC Ethernet and RNDIS in separate
+    // configurations (QEMU's usb-net, Linux g_ether) keeps the standard one
+    // at equal coverage; Linux, with rndis_host built, would take the first.
+    if finalists.iter().any(|candidate| candidate.3) {
+        finalists.retain(|candidate| !candidate.4 || candidate.3);
     }
     // Linux `usb_choose_configuration` takes the first of equal candidates.
     let best = finalists.first().map(|candidate| candidate.0);

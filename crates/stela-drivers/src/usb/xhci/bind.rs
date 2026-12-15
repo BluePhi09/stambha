@@ -27,6 +27,11 @@ pub(crate) const AFTER_BOOT: &str =
 pub(crate) const AFTER_BOOT_IPHONE: &str = "plugged in after macOS started, so its Personal \
      Hotspot is not used: plug the iPhone in before the next boot";
 
+/// Why an Android phone's USB tethering (RNDIS) that arrived after boot is
+/// not started, said so its owner knows what to do about it.
+pub(crate) const AFTER_BOOT_TETHERING: &str = "USB tethering turned on after macOS started, so it \
+     is not used: keep the phone plugged in with USB tethering on and restart";
+
 /// Why an iPhone's tethering interface is not started when the boot line
 /// did not ask for it: the driver is new and its option is off by default.
 pub(crate) const NO_IPHONE_TETHERING: &str = "an iPhone's tethering is off for this boot: \
@@ -99,6 +104,13 @@ pub(crate) fn bind_with_provider(
                     device.location, interface.number
                 ),
                 AFTER_BOOT_IPHONE,
+            )),
+            Ok(Plan::Ethernet(binding)) if after_boot && binding.rndis() => found.unused.push((
+                format!(
+                    "{} interface {} (USB tethering)",
+                    device.location, interface.number
+                ),
+                AFTER_BOOT_TETHERING,
             )),
             Ok(plan) if after_boot && !matches!(plan, Plan::Hid(..)) => found.unused.push((
                 format!("{} interface {}", device.location, interface.number),
@@ -305,6 +317,9 @@ pub(super) async fn bind_after_boot_with(
                 format!("{location} (Apple USB Ethernet)"),
                 AFTER_BOOT_IPHONE,
             )),
+            Ok(Plan::Ethernet(binding)) if binding.rndis() => found
+                .unused
+                .push((format!("{location} (USB tethering)"), AFTER_BOOT_TETHERING)),
             Ok(_) => found.unused.push((location, AFTER_BOOT)),
             Err(_) if ethernet::listed(&device.descriptor) => {
                 found.unused.push((location, AFTER_BOOT))
