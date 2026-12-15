@@ -56,6 +56,7 @@ use super::regd::{self, Regds};
 use super::rf::{RFREG_MASK, read_rf};
 use super::scan::{self, ScanReport};
 use super::txpwr_tables::{self, TxPowerTables};
+use super::variant::{PowerInputs, Variant};
 use super::{coex, dmac, fwdl, pci, power, sys, trx};
 use crate::bus::dma::{mapping::DmaDomain, memory::PageSource};
 use crate::wifi::realtek::firmware::AxImage;
@@ -582,6 +583,8 @@ pub unsafe fn bring_up<I: AxIo + ?Sized>(
 /// the alpha2 it came from.
 pub(super) struct Calibrated {
     pub running: Running,
+    /// What the power-off reads of the efuse.
+    pub power: PowerInputs,
     pub h2c: H2c,
     pub gain: BbGain,
     pub rx_gain: RxGain,
@@ -601,6 +604,10 @@ pub(super) struct Calibrated {
     clippy::result_large_err,
     reason = "A failure hands the rings back by value: they are never freed, as nothing proves the DMA stopped."
 )]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "bring_up's inputs and the chip they are for."
+)]
 pub(super) unsafe fn power_up<I: AxIo + ?Sized>(
     io: &mut I,
     source: &dyn PageSource,
@@ -609,14 +616,20 @@ pub(super) unsafe fn power_up<I: AxIo + ?Sized>(
     firmware: FirmwareFile<'_>,
     host: Host,
     network_country: Option<[u8; 2]>,
+    variant: Variant,
 ) -> Result<(Calibrated, Rings), (BringUpError, Option<Rings>)> {
+    // Before the efuse is read, as Linux's first power-on of a probe.
+    let early = PowerInputs {
+        cut,
+        ..PowerInputs::default()
+    };
     let tables = elements::phy_tables(firmware.file, 0).map_err(|_| {
         let unreadable = AxError::FirmwareFile("firmware elements are unreadable");
         (BringUpError::new("phy tables", unreadable), None)
     })?;
     phy::check_tables(&tables).map_err(|error| (BringUpError::new("phy tables", error), None))?;
-    if let Err(error) = power::power_on(io) {
-        power_down(io);
+    if let Err(error) = power::power_on_variant(io, variant, early) {
+        power_down(io, variant, early);
         let failed = BringUpError {
             step: "power on",
             error: error.retry,
@@ -627,10 +640,10 @@ pub(super) unsafe fn power_up<I: AxIo + ?Sized>(
         return Err((failed, None));
     }
     // SAFETY: the caller's `Rings::install` contract, forwarded unchanged.
-    let mut rings = match unsafe { prepare(io, source, domain) } {
+    let mut rings = match unsafe { prepare(io, source, domain, variant) } {
         Ok(rings) => rings,
         Err(error) => {
-            power_down(io);
+            power_down(io, variant, early);
             return Err((error, None));
         }
     };
@@ -643,11 +656,12 @@ pub(super) unsafe fn power_up<I: AxIo + ?Sized>(
             // From "mac pre-init" on the HCI DMA is enabled
             // (rtw89_mac_dmac_func_pre_en_ax): stop it before the power-off.
             // Stela's own; its result is ignored like the power-off's.
-            let _ = pci::stop_dma(io);
-            power_down(io);
+            let _ = pci::stop_dma_variant(io, variant);
+            power_down(io, variant, early);
             return Err((error, Some(rings)));
         }
     };
+    let power = started.power;
     // SAFETY: the caller's `Ch12::submit` and `Rxq::poll` contracts;
     // `init_mac` programmed `rings` through this `io` with `pci::pre_init`,
     // and nothing since re-programmed or stopped them.
@@ -659,7 +673,7 @@ pub(super) unsafe fn power_up<I: AxIo + ?Sized>(
                 let _ = coex::radio_off(io);
             }
             let _ = pci::deinit(io, &rings, host.ltr);
-            power_down(io);
+            power_down(io, variant, power);
             Err((error, Some(rings)))
         }
     }
@@ -673,19 +687,24 @@ pub(super) unsafe fn power_up<I: AxIo + ?Sized>(
 /// `rtw89_hci_stop` (interrupts and NAPI, neither ported) and
 /// `rtw89_mac_pwr_off` (`core.c:6765-6767`, [`pci::deinit`]); then the
 /// power-off. Linux ignores every result there, and so does this.
-pub(super) fn shut_down<I: AxIo + ?Sized>(io: &mut I, rings: &Rings, host: Host) {
+pub(super) fn shut_down<I: AxIo + ?Sized>(
+    io: &mut I,
+    rings: &Rings,
+    host: Host,
+    power: PowerInputs,
+) {
     let _ = coex::radio_off(io);
     let _ = pci::deinit(io, rings, host.ltr);
-    power_down(io);
+    power_down(io, rings.variant(), power);
 }
 
 /// `rtw89_mac_pwr_off` (`mac.c:1603`): `rtw89_mac_power_switch(false)`,
 /// whose result Linux ignores. `rtw89_mac_set_vcore_reset` does nothing
 /// until thermal protection set a voltage level, which nothing here does.
-fn power_down<I: AxIo + ?Sized>(io: &mut I) {
+fn power_down<I: AxIo + ?Sized>(io: &mut I, variant: Variant, power: PowerInputs) {
     // The scoreboard write (mac.c:1580) follows only a successful
     // pwr_off_func.
-    let _ = power::power_switch_off(io);
+    let _ = power::power_switch_off_variant(io, variant, power);
 }
 
 /// Stop an RTL8852CE that firmware or an earlier driver left running,
@@ -729,6 +748,7 @@ unsafe fn prepare<I: AxIo + ?Sized>(
     io: &mut I,
     source: &dyn PageSource,
     domain: Arc<dyn DmaDomain>,
+    variant: Variant,
 ) -> Result<Rings, BringUpError> {
     // efuse_read_fw_secure (mac.c:1560), then rtw89_mac_update_scoreboard(
     // MAC_AX_NOTIFY_TP_MAJOR) (mac.c:1569). Linux only warns on an
@@ -742,12 +762,14 @@ unsafe fn prepare<I: AxIo + ?Sized>(
         return Err(at("secure boot")(AxError::SecureBootUnsupported));
     }
     // SAFETY: the caller's `Rings::install` contract.
-    unsafe { Rings::install(source, domain) }.map_err(at("dma rings"))
+    unsafe { Rings::install_variant(source, domain, variant) }.map_err(at("dma rings"))
 }
 
 /// What [`init_mac`] leaves for [`acknowledge`].
 struct Started {
     cut: u8,
+    /// What the power functions read of the efuse from here on.
+    power: PowerInputs,
     firmware: (u8, u8, u8, u8),
     mac: [u8; 6],
     /// `cmac::init`'s `rst_bacam` timed out.
@@ -785,7 +807,8 @@ unsafe fn init_mac<I: AxIo + ?Sized>(
     // rtw89_mac_ctrl_hci_dma_trx and rtw89_mac_dmac_pre_init, then the
     // HCI's mac_pre_init. rtw89_mac_fwdl_preconfig is NULL for AX
     // (mac.c:7516).
-    dmac::pre_init(io).map_err(at("mac pre-init"))?;
+    let variant = rings.variant();
+    dmac::pre_init_variant(io, variant).map_err(at("mac pre-init"))?;
     // SAFETY: the caller's `pci::pre_init` contract for these rings.
     unsafe { pci::pre_init(io, cut, rings) }.map_err(at("pci pre-init"))?;
     // SAFETY: the caller's contracts; `pci::pre_init` just programmed
@@ -793,7 +816,7 @@ unsafe fn init_mac<I: AxIo + ?Sized>(
     unsafe { download(io, cut, rings, image) }?;
     // `h2c_seq` is zeroed by a download that reached the sections
     // (fw.c:2021), and the FWDL header does not advance it (fw.c:1657).
-    let h2c = H2c::after_download();
+    let h2c = H2c::after_download_variant(variant);
 
     // rtw89_parse_efuse_map_ax (efuse.c:281): the DDV physical map from 0,
     // its logical map, then rtw8852c_read_efuse's MAC (rtw8852c.c:648). The
@@ -805,8 +828,20 @@ unsafe fn init_mac<I: AxIo + ?Sized>(
     // the efuse map does (core.c:7297-7299): its own DDV dump of physical
     // 0x590..0x5F0, then rtw8852c_read_phycap's trims; rtw8852c_read_efuse's
     // RFE type and crystal cap come from the logical map.
-    let window = efuse::phycap(io).map_err(at("phycap"))?;
-    let phy_efuse = efuse::phy_efuse(&logical, &window).map_err(at("efuse"))?;
+    let (phy_efuse, power_k_valid) = match variant {
+        Variant::Rtl8852C => {
+            let window = efuse::phycap(io).map_err(at("phycap"))?;
+            (
+                efuse::phy_efuse(&logical, &window).map_err(at("efuse"))?,
+                false,
+            )
+        }
+        Variant::Rtl8852B => {
+            let window = efuse::phycap_8852b(io).map_err(at("phycap"))?;
+            let e = efuse::phy_efuse_8852b(&logical, &window).map_err(at("efuse"))?;
+            (e.phy, e.power_k_valid)
+        }
+    };
     // rtw89_fw_recognize_elements (core.c:7413), which rtw89_chip_info_setup
     // runs right after the efuse because the TX power elements are chosen
     // by its RFE type (fw.c:1175-1221); AX chips have aid 0. Then the
@@ -824,13 +859,19 @@ unsafe fn init_mac<I: AxIo + ?Sized>(
     // rtw89_chip_enable_bb_rf, sys_init_ax, trx_init_ax, then the HCI's
     // mac_post_init. rtw89_mac_feat_init and rtw89_fw_send_all_early_h2c do
     // nothing for an RTL8852C on PCIe (spec S1.2-S1.3).
-    sys::enable_bb_rf(io).map_err(at("bb rf enable"))?;
-    sys::sys_init(io).map_err(at("sys init"))?;
-    let bacam_reset_timed_out =
-        trx::init(io).map_err(|error| BringUpError::new(error.step, error.error))?;
-    pci::post_init(io, host.ltr).map_err(at("pci post-init"))?;
+    sys::enable_bb_rf_variant(io, variant).map_err(at("bb rf enable"))?;
+    sys::sys_init_variant(io, variant).map_err(at("sys init"))?;
+    let bacam_reset_timed_out = trx::init_variant(io, variant)
+        .map_err(|error| BringUpError::new(error.step, error.error))?;
+    pci::post_init_variant(io, variant, host.ltr).map_err(at("pci post-init"))?;
     Ok(Started {
         cut,
+        power: PowerInputs {
+            rfe_type: phy_efuse.rfe_type,
+            efuse_valid: true,
+            power_k_valid,
+            cut,
+        },
         firmware: image.version(),
         mac: efuse::mac_address(&logical),
         bacam_reset_timed_out,
@@ -838,7 +879,10 @@ unsafe fn init_mac<I: AxIo + ?Sized>(
         efuse: phy_efuse,
         // rtw8852c_efuse_parsing_gain_offset (rtw8852c.c:575-622), which
         // rtw8852c_read_efuse runs on the same logical map.
-        rx_gain: efuse::rx_gain(&logical),
+        rx_gain: match variant {
+            Variant::Rtl8852C => efuse::rx_gain(&logical),
+            Variant::Rtl8852B => efuse::rx_gain_8852b(&logical),
+        },
         tables,
         regds,
     })
@@ -871,6 +915,19 @@ unsafe fn acknowledge<I: AxIo + ?Sized>(
         Err(CommandError::Submit(error)) => return (Err(BringUpError::new("h2c", error)), false),
         Err(CommandError::Wait(error)) => return (Err(BringUpError::new("c2h", error)), false),
     };
+    if rings.variant() == Variant::Rtl8852B {
+        // The RTL8852BE's radio steps (BB/RF tables, calibration, coex) are
+        // the next layer of its port; until then its bring-up stops here,
+        // with the firmware running and answering.
+        let _ = ack;
+        return (
+            Err(BringUpError::new(
+                "radio init",
+                AxError::Mac("the RTL8852BE radio init is not ported yet"),
+            )),
+            false,
+        );
+    }
     // `h2c` is now past OFLD_CFG (seq 1), the state init_rf_reg expects:
     // its pages go out at seq 1 and 2, where no REC_ACK is forced.
     // SAFETY: the caller's `Ch12::submit` and `Rxq::poll` contracts, which
@@ -925,6 +982,7 @@ unsafe fn acknowledge<I: AxIo + ?Sized>(
     // bb_sethw set) and the cut are every `__rtw89_set_channel`'s.
     let calibrated = Calibrated {
         running,
+        power: started.power,
         h2c,
         gain,
         rx_gain: started.rx_gain,
@@ -949,9 +1007,10 @@ unsafe fn download<I: AxIo + ?Sized>(
     rings: &mut Rings,
     image: &AxImage<'_>,
 ) -> Result<(), BringUpError> {
+    let variant = rings.variant();
     // SAFETY: the caller's `Ch12::submit` contract; `pci::pre_init`
     // programmed `rings` through this `io`.
-    let first = match unsafe { fwdl::download(io, &mut rings.ch12(), image) } {
+    let first = match unsafe { fwdl::download_variant(io, &mut rings.ch12(), image, variant) } {
         Ok(()) => return Ok(()),
         Err(error) => error,
     };
@@ -975,7 +1034,7 @@ unsafe fn download<I: AxIo + ?Sized>(
         }
         // SAFETY: as for the first attempt; a stopped CH12 was restarted by
         // `pci::pre_init` on these rings just above.
-        match unsafe { fwdl::download(io, &mut rings.ch12(), image) } {
+        match unsafe { fwdl::download_variant(io, &mut rings.ch12(), image, variant) } {
             Ok(()) => return Ok(()),
             Err(error) => last = error,
         }

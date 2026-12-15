@@ -565,6 +565,11 @@ impl Rings {
         Ok(rings)
     }
 
+    /// The chip these rings were installed for.
+    pub fn variant(&self) -> Variant {
+        self.chip.variant
+    }
+
     /// The firmware command queue. `pre_init` must have succeeded first.
     pub fn ch12(&mut self) -> Ch12<'_> {
         Ch12 { rings: self }
@@ -952,6 +957,19 @@ fn deinit_8852b<I: AxIo + ?Sized>(io: &mut I, rings: &Rings) -> Result<(), AxErr
         }
     }
     wake.and(dma).and(indices)
+}
+
+/// [`stop_dma`] for `variant`.
+pub(crate) fn stop_dma_variant<I: AxIo + ?Sized>(
+    io: &mut I,
+    variant: Variant,
+) -> Result<(), AxError> {
+    if variant == Variant::Rtl8852C {
+        return stop_dma(io);
+    }
+    let c = pci_chip(variant);
+    set32(io, c.stop1.0, B_AX_STOP_WPDMA)?;
+    ctrl_dma_all_chip(io, c, false)
 }
 
 /// `rtw89_pci_ctrl_dma_all` (`pci.c:2114`) through `c`'s registers.

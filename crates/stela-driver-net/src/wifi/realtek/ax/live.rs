@@ -160,6 +160,7 @@ use super::station::chip::{
 };
 use super::txd::{self, RateCaps, TxSec};
 use super::txpwr_tables::TxPowerTables;
+use super::variant::{PowerInputs, Variant};
 use super::vif;
 use crate::Mac;
 use crate::bus::dma::{mapping::DmaDomain, memory::PageSource};
@@ -256,6 +257,8 @@ pub const BA_WITHOUT_ASSOCIATION: AxError =
 /// An RTL8852CE that [`start`] left running (M3 spec S3.1).
 pub struct Live<I: AxIo> {
     io: I,
+    /// What the power-off reads of the efuse.
+    power: PowerInputs,
     rings: Rings,
     pools: TxPools,
     h2c: H2c,
@@ -461,6 +464,43 @@ pub unsafe fn leave_ips<I: AxIo + ?Sized>(
     reason = "A failure hands the window and the rings back by value: the rings are never freed, as nothing proves the DMA stopped."
 )]
 pub unsafe fn start<I: AxIo>(
+    io: I,
+    source: &dyn PageSource,
+    domain: Arc<dyn DmaDomain>,
+    cut: u8,
+    firmware: FirmwareFile<'_>,
+    host: Host,
+    network_country: Option<[u8; 2]>,
+) -> Result<Live<I>, StartError<I>> {
+    // SAFETY: the caller's contract, forwarded unchanged.
+    unsafe {
+        start_variant(
+            io,
+            source,
+            domain,
+            cut,
+            firmware,
+            host,
+            network_country,
+            Variant::Rtl8852C,
+        )
+    }
+}
+
+/// [`start`] for `variant`'s chip. The RTL8852BE's bring-up stops after
+/// its firmware answers until its radio steps are ported.
+///
+/// # Safety
+/// [`start`]'s contract.
+#[expect(
+    clippy::result_large_err,
+    reason = "A failure hands the window and the rings back by value: the rings are never freed, as nothing proves the DMA stopped."
+)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "start's inputs and the chip they are for."
+)]
+pub unsafe fn start_variant<I: AxIo>(
     mut io: I,
     source: &dyn PageSource,
     domain: Arc<dyn DmaDomain>,
@@ -468,6 +508,7 @@ pub unsafe fn start<I: AxIo>(
     firmware: FirmwareFile<'_>,
     host: Host,
     network_country: Option<[u8; 2]>,
+    variant: Variant,
 ) -> Result<Live<I>, StartError<I>> {
     let pools_domain = domain.clone();
     // SAFETY: the caller's contract is `power_up`'s, word for word.
@@ -480,6 +521,7 @@ pub unsafe fn start<I: AxIo>(
             firmware,
             host,
             network_country,
+            variant,
         )
     };
     let (calibrated, mut rings) = match up {
@@ -488,6 +530,7 @@ pub unsafe fn start<I: AxIo>(
     };
     let Calibrated {
         running,
+        power: power_inputs,
         mut h2c,
         gain,
         rx_gain,
@@ -538,7 +581,7 @@ pub unsafe fn start<I: AxIo>(
     let ((chan, mut parked), pools) = match left {
         Ok(left) => left,
         Err(error) => {
-            bringup::shut_down(&mut io, &rings, host);
+            bringup::shut_down(&mut io, &rings, host, power_inputs);
             return Err(StartError {
                 error,
                 io,
@@ -550,6 +593,7 @@ pub unsafe fn start<I: AxIo>(
     parked.rx.set_tag(tag_of(&chan));
     Ok(Live {
         io,
+        power: power_inputs,
         rings,
         pools,
         h2c,
@@ -1833,7 +1877,7 @@ impl<I: AxIo> Live<I> {
     /// later call is refused with [`POWERED_OFF`], and a scan, a BSSID, an
     /// association, the agreements and the keys are gone with the firmware.
     fn power_off(&mut self) {
-        bringup::shut_down(&mut self.io, &self.rings, self.host);
+        bringup::shut_down(&mut self.io, &self.rings, self.host, self.power);
         self.off = true;
         self.scan = None;
         self.bssid = None;
@@ -1913,11 +1957,12 @@ impl<I: AxIo> Live<I> {
             rings,
             pools,
             host,
+            power,
             off,
             ..
         } = self;
         if !off {
-            bringup::shut_down(&mut io, &rings, host);
+            bringup::shut_down(&mut io, &rings, host, power);
         }
         (io, rings, pools)
     }
