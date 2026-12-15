@@ -28,7 +28,7 @@ pub struct Build {
 /// Every build whose protocol values are recovered, newest first. The first
 /// [`UNTESTED`] of them have not run on Stela: their values come from their
 /// kernelcache alone.
-const RECOVERED: &[Build] = &[
+pub const RECOVERED: &[Build] = &[
     Build {
         build: "26C62",
         version: "27.3",
@@ -118,6 +118,17 @@ pub fn updates(from: &str, to: &str) -> bool {
 /// `build` is one of the tested builds of [`SUPPORTED`].
 pub fn tested(build: &str) -> bool {
     SUPPORTED.iter().any(|entry| entry.build == build)
+}
+
+/// Whether `build` is of a later release train than every build of `table`,
+/// such as `26C62` (27.3) over `26B123` (27.2). Such a release can change the
+/// display's link version, as 27.3 did (214 over 213), and macOS panics when
+/// the version it is served is another, so it must not be installed with the
+/// nearest tested build's values.
+pub fn later_train(table: &[Build], build: &str) -> bool {
+    let train = |build: &str| order(build).map(|(darwin, train, ..)| (darwin, train));
+    let newest = table.iter().filter_map(|entry| train(entry.build)).max();
+    train(build) > newest
 }
 
 /// The entry of `table` whose protocol values `build` uses: its own, or
@@ -273,5 +284,23 @@ mod tests {
         // Builds between the two keep the older interface, later ones the newer.
         assert_eq!(find("26B131").unwrap().dcp_link_version, 213);
         assert_eq!(find("26C70").unwrap().dcp_link_version, 214);
+    }
+
+    #[test]
+    fn a_later_release_than_every_tested_one_is_told_apart_from_its_updates() {
+        for build in ["26C62", "26C5056a", "26E1000"] {
+            assert!(later_train(SUPPORTED, build), "{build}");
+        }
+        for build in ["26B123", "26B131", "26A434", "26A440a"] {
+            assert!(!later_train(SUPPORTED, build), "{build}");
+        }
+    }
+
+    #[test]
+    fn a_release_is_later_than_the_recovered_ones_only_past_27_3() {
+        assert!(!later_train(RECOVERED, "26C62"));
+        assert!(!later_train(RECOVERED, "26C70"));
+        assert!(later_train(RECOVERED, "26D50"));
+        assert!(later_train(RECOVERED, "26E1000"));
     }
 }

@@ -898,6 +898,7 @@ pub(super) fn setup(environment: &Environment<'_>, mut command: Request) -> Resu
     command.read_wifi_passphrase(environment.ui)?;
     if command.fetch {
         builds::find_in(environment.builds, &command.build)?;
+        super::prepare::supported_release(environment, &command.build)?;
     }
     let mut erase = None;
     // Whether the stick holds a stopped create, which goes on.
