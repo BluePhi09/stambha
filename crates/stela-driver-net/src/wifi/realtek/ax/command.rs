@@ -483,10 +483,11 @@ impl<'r> Session<'r> {
     /// H2Cs from `h2c`, with a receiver tagging frames with `tag` until the
     /// firmware reports a channel.
     pub fn new(rings: &'r mut Rings, h2c: &'r mut H2c, tag: Tag) -> Self {
+        let rx = Receiver::new_variant(tag, rings.variant());
         Self {
             rings,
             h2c,
-            rx: Receiver::new(tag),
+            rx,
             ledger: Ledger::default(),
             awaited: None,
             rxq_hw: 0,

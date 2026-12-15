@@ -1249,6 +1249,21 @@ pub const MAX_TX_FRAME: usize = 2044;
 /// [`Txq::submit`] refuses a head whose body dword 0 lacks WD_INFO_EN.
 /// Linux sets it on every management and data frame (`core.c:925`, `:1149`).
 pub const WD_HEAD_BYTES: usize = 56;
+/// The RTL8852BE's WD head: `struct rtw89_txwd_body` (24 bytes) then
+/// `struct rtw89_txwd_info` (24), its `txwd_body_size` and `txwd_info_size`
+/// (rtw8852b.c:1059-1060, core.h:1095-1133), required as [`WD_HEAD_BYTES`]'s
+/// info is.
+pub const WD_HEAD_BYTES_V0: usize = 48;
+/// A frame's WD head, as the chip's `fill_txdesc` lays it out: the
+/// RTL8852CE's `rtw89_core_fill_txdesc_v1` or the RTL8852BE's
+/// `rtw89_core_fill_txdesc` (rtw8852c.c:3103, rtw8852b.c:888).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WdHead {
+    /// The RTL8852CE's body v1 and info.
+    V1([u8; WD_HEAD_BYTES]),
+    /// The RTL8852BE's body and info.
+    V0([u8; WD_HEAD_BYTES_V0]),
+}
 /// `RTW89_TX_DONE` (`core.h:4676`): the frame was acknowledged.
 pub const TX_DONE: u8 = 0;
 
@@ -1271,6 +1286,15 @@ const TXWP_VALID: u16 = 1 << 15;
 const WD_INFO_EN: u32 = 1 << 22;
 /// `B_PCIADDR_LS_V1_MASK` (`pci.h:1500`).
 const PCIADDR_LS_V1: u16 = 1 << 15;
+/// `struct rtw89_pci_tx_addr_info_32` (`pci.h:1488-1492`), the RTL8852BE's
+/// (`rtw89_pci_fill_txaddr_info`, rtw8852be.c:51), and its option bits
+/// `RTW89_PCI_ADDR_MSDU_LS` and `RTW89_PCI_ADDR_NUM` (`pci.h:1483-1486`).
+const ADDR_INFO_V0_BYTES: usize = 8;
+const PCI_ADDR_MSDU_LS: u16 = 1 << 15;
+const PCI_ADDR_NUM_1: u16 = 1;
+/// The RTL8852BE's `txwd->len`: head, wp_info and one addr_info (64).
+const WD_BYTES_V0: usize = WD_HEAD_BYTES_V0 + WP_INFO_BYTES + ADDR_INFO_V0_BYTES;
+const _: () = assert!(WD_BYTES_V0 <= WD_PAGE_BYTES);
 
 // The RPQ buffer: `struct rtw89_pci_rxbd_info` (`pci.h:1536-1538`), the AX
 // RX descriptor's first dword (`txrx.h:351-352`) and the RPP dword
@@ -1554,6 +1578,36 @@ impl Txq<'_> {
         head: &[u8; WD_HEAD_BYTES],
         payload: &[u8],
     ) -> Result<Option<u8>, AxError> {
+        // SAFETY: the caller's contract, forwarded unchanged.
+        unsafe { self.submit_head(io, &WdHead::V1(*head), payload) }
+    }
+
+    /// [`Txq::submit`] for either chip's [`WdHead`], which must be the
+    /// rings' own chip's (`Tx("a WD head of another chip")` otherwise,
+    /// before anything is touched). A [`WdHead::V1`] is submitted exactly as
+    /// [`Txq::submit`] describes. A [`WdHead::V0`], the RTL8852BE's, goes as
+    /// `rtw89_pci_txwd_submit` lays it out with its `txwd_body_size` 24 and
+    /// `txwd_info_size` 24 (rtw8852b.c:1059-1060, `pci.c:1523-1540`): the
+    /// 48-byte head, wp_info at byte 48, and one `rtw89_pci_tx_addr_info_32`
+    /// of `rtw89_pci_fill_txaddr_info` (`pci.c:1438-1455`) at byte 56:
+    /// length, option `MSDU_LS | ADDR_NUM(1)` with the address's upper 32
+    /// bits (0: the slot is below 4 GiB), the address; the TXBD length is
+    /// 64. The same [`MAX_TX_FRAME`] bound applies, as the payload slot is
+    /// the same.
+    ///
+    /// # Safety
+    /// [`Txq::submit`]'s.
+    pub unsafe fn submit_head<I: AxIo + ?Sized>(
+        &mut self,
+        io: &mut I,
+        head: &WdHead,
+        payload: &[u8],
+    ) -> Result<Option<u8>, AxError> {
+        let (head, wd_bytes): (&[u8], usize) = match (head, self.rings.chip.variant) {
+            (WdHead::V1(head), Variant::Rtl8852C) => (head, WD_BYTES),
+            (WdHead::V0(head), Variant::Rtl8852B) => (head, WD_BYTES_V0),
+            _ => return Err(AxError::Tx("a WD head of another chip")),
+        };
         if payload.is_empty() {
             return Err(AxError::Tx("empty frame"));
         }
@@ -1587,15 +1641,24 @@ impl Txq<'_> {
         let slot_dma = (base + slot_at as u64) as u32;
         // rtw89_pci_enqueue_txwd zeroes a page as it returns (pci.h:1726).
         let mut wd = [0u8; WD_PAGE_BYTES];
-        wd[..WD_HEAD_BYTES].copy_from_slice(head);
-        let wp_info = WD_HEAD_BYTES;
+        wd[..head.len()].copy_from_slice(head);
+        let wp_info = head.len();
         wd[wp_info..wp_info + 2].copy_from_slice(&(page as u16 | TXWP_VALID).to_le_bytes());
-        // rtw89_pci_fill_txaddr_info_v1: one entry, HIGH_SEL 0, LS.
         let addr = wp_info + WP_INFO_BYTES;
-        let length_opt = payload.len() as u16 | PCIADDR_LS_V1;
-        wd[addr..addr + 2].copy_from_slice(&length_opt.to_le_bytes());
-        wd[addr + 2..addr + 4].copy_from_slice(&(slot_dma as u16).to_le_bytes());
-        wd[addr + 4..addr + 6].copy_from_slice(&((slot_dma >> 16) as u16).to_le_bytes());
+        if wd_bytes == WD_BYTES {
+            // rtw89_pci_fill_txaddr_info_v1: one entry, HIGH_SEL 0, LS.
+            let length_opt = payload.len() as u16 | PCIADDR_LS_V1;
+            wd[addr..addr + 2].copy_from_slice(&length_opt.to_le_bytes());
+            wd[addr + 2..addr + 4].copy_from_slice(&(slot_dma as u16).to_le_bytes());
+            wd[addr + 4..addr + 6].copy_from_slice(&((slot_dma >> 16) as u16).to_le_bytes());
+        } else {
+            // rtw89_pci_fill_txaddr_info: one entry, MSDU_LS, ADDR_NUM 1,
+            // HIGH 0.
+            let option = PCI_ADDR_MSDU_LS | PCI_ADDR_NUM_1;
+            wd[addr..addr + 2].copy_from_slice(&(payload.len() as u16).to_le_bytes());
+            wd[addr + 2..addr + 4].copy_from_slice(&option.to_le_bytes());
+            wd[addr + 4..addr + 8].copy_from_slice(&slot_dma.to_le_bytes());
+        }
         pools.memory.write(wd_at, &wd)?;
         pools.memory.write(slot_at, payload)?;
         pools
@@ -1610,7 +1673,7 @@ impl Txq<'_> {
         let bd = (ch.ring() * TX_ENTRIES + entry) * BD_BYTES;
         // From here the TXBD may name the pool: it is never unmapped.
         pools.memory.published = true;
-        rings.tx.write(bd, &encode_txbd(WD_BYTES as u16, wd_dma))?;
+        rings.tx.write(bd, &encode_txbd(wd_bytes as u16, wd_dma))?;
         rings.tx.dma.sync_for_device(bd..bd + BD_BYTES)?;
         let pool = &mut pools.channels[slot];
         pool.pages[page] = Page {

@@ -2039,3 +2039,117 @@ fn the_variant_switch_installs_the_rtl8852c_rings_unchanged() {
     start(&mut switched, 2, &b).unwrap();
     assert_eq!(direct.trace, switched.trace);
 }
+
+/// An RTL8852BE WD head of bytes counting up from `fill`, WD_INFO_EN set.
+fn head_v0(fill: u8) -> [u8; WD_HEAD_BYTES_V0] {
+    let mut head = core::array::from_fn(|i| fill.wrapping_add(i as u8));
+    head[2] |= 0x40;
+    head
+}
+
+#[test]
+fn rtl8852b_submit_writes_its_v0_wd_and_kicks() {
+    let (m, mut rings, mut io) = rtl8852b_running();
+    start(&mut io, 1, &rings).unwrap();
+    io.trace.clear();
+    let mut pools = pools(&m);
+    let payload: Vec<u8> = (0..30).map(|i| 0xA0 ^ i as u8).collect();
+    // SAFETY: as `transmit`.
+    let sent = unsafe {
+        rings.txq(&mut pools, TxChannel::Ach0).submit_head(
+            &mut io,
+            &WdHead::V0(head_v0(1)),
+            &payload,
+        )
+    };
+    assert_eq!(sent, Ok(Some(0)));
+    assert_eq!(io.trace, [Op::W16(0x1058, 1)]);
+    let (wd, bd, slot) = {
+        let state = m.lock().unwrap();
+        (
+            device_read(&state, wd_page(0, 0), 128),
+            device_read(&state, tx_bd(0, 0), 8),
+            device_read(&state, payload_slot(0, 0), 30),
+        )
+    };
+    // The 48-byte head, then wp_info at 48: seq0 = page 0 | VALID.
+    assert_eq!(wd[..48], head_v0(1));
+    assert_eq!(wd[48..56], [0x00, 0x80, 0, 0, 0, 0, 0, 0]);
+    // rtw89_pci_tx_addr_info_32: length 30, option MSDU_LS | NUM(1), dma.
+    let dma = payload_slot(0, 0) as u32;
+    let mut addr = Vec::new();
+    addr.extend(30u16.to_le_bytes());
+    addr.extend(0x8001u16.to_le_bytes());
+    addr.extend(dma.to_le_bytes());
+    assert_eq!(wd[56..64], addr[..]);
+    assert_eq!(wd[64..], [0; 64]);
+    assert_eq!(bd, encode_txbd(64, wd_page(0, 0)));
+    assert_eq!(slot, payload);
+}
+
+#[test]
+fn a_wd_head_of_the_other_chip_is_refused_untouched() {
+    let (m, mut rings, mut io) = rtl8852b_running();
+    start(&mut io, 1, &rings).unwrap();
+    io.trace.clear();
+    let mut pools = pools(&m);
+    // SAFETY: as `transmit`.
+    let got = unsafe {
+        rings.txq(&mut pools, TxChannel::Ach0).submit_head(
+            &mut io,
+            &WdHead::V1(head(1)),
+            &[0xB0; 24],
+        )
+    };
+    assert_eq!(got, Err(AxError::Tx("a WD head of another chip")));
+    assert!(io.trace.is_empty());
+    let (_m, mut rings, mut pools, mut io) = running_with_pools();
+    // SAFETY: as `transmit`.
+    let got = unsafe {
+        rings.txq(&mut pools, TxChannel::Ach0).submit_head(
+            &mut io,
+            &WdHead::V0(head_v0(1)),
+            &[0xB0; 24],
+        )
+    };
+    assert_eq!(got, Err(AxError::Tx("a WD head of another chip")));
+    assert!(io.trace.is_empty());
+    assert_eq!(WD_HEAD_BYTES_V0, 48);
+}
+
+/// The RTL8852CE's submit is `submit_head` with its v1 head: the same
+/// trace, WD page and TXBD.
+#[test]
+fn rtl8852c_submit_is_unchanged_through_the_head_switch() {
+    let mut seen = Vec::new();
+    for through in [false, true] {
+        let (m, mut rings, mut pools, mut io) = running_with_pools();
+        for (ch, fill) in [
+            (TxChannel::Ach0, 1),
+            (TxChannel::Ch8, 9),
+            (TxChannel::Ach3, 3),
+        ] {
+            // SAFETY: as `transmit`.
+            let sent = unsafe {
+                let mut q = rings.txq(&mut pools, ch);
+                if through {
+                    q.submit_head(&mut io, &WdHead::V1(head(fill)), &[fill; 40])
+                } else {
+                    q.submit(&mut io, &head(fill), &[fill; 40])
+                }
+            };
+            assert_eq!(sent, Ok(Some(0)));
+        }
+        let state = m.lock().unwrap();
+        let wds: Vec<Vec<u8>> = [(0, 0), (4, 0), (3, 0)]
+            .iter()
+            .map(|&(slot, page)| device_read(&state, wd_page(slot, page), 128))
+            .collect();
+        let bds: Vec<Vec<u8>> = [0, 8, 3]
+            .iter()
+            .map(|&ring| device_read(&state, tx_bd(ring, 0), 8))
+            .collect();
+        seen.push((io.trace.clone(), wds, bds));
+    }
+    assert_eq!(seen[0], seen[1]);
+}

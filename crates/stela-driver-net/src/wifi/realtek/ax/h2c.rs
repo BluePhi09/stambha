@@ -513,7 +513,16 @@ impl H2c {
     /// w9 `[31:18]`, w10 and w11 its security entries. BSS color 0 (no HE),
     /// the BSSID mask `RTW89_BSSID_MATCH_ALL` (0x3F, not nontransmitted), no
     /// trigger, no WoWLAN bit, no scan address.
+    ///
+    /// On the RTL8852BE (an [`H2c`] for [`Variant::Rtl8852B`]) the address
+    /// CAM's len is `ADDR_CAM_ENT_SIZE` 0x40 (`mac.h:15`), which
+    /// `rtw89_get_addr_cam_entry_size` gives the 8852B (`cam.c:635-640`).
     pub fn addr_cam_with(&mut self, cam: &AddrCam, macid: u8, port: u8) -> (u8, Vec<u8>) {
+        let len = if self.variant == Variant::Rtl8852B {
+            0x40
+        } else {
+            0x20
+        };
         let s = cam.mac.map(u32::from);
         let t = cam.bssid.map(u32::from);
         let hash = |a: &[u8; 6]| u32::from(a.iter().fold(0u8, |h, b| h ^ b));
@@ -525,7 +534,7 @@ impl H2c {
             0
         };
         let mut w = [0u32; 15];
-        w[1] = field(0, 7, 0) | field(0, 15, 8) | field(0x20, 23, 16);
+        w[1] = field(0, 7, 0) | field(0, 15, 8) | field(len, 23, 16);
         w[2] = field(1, 0, 0)
             | field(net_type, 2, 1)
             | field(hash(&cam.mac), 23, 16)

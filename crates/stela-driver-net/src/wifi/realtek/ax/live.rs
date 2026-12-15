@@ -153,7 +153,7 @@ use super::h2c::{H2c, ScanChannel};
 use super::h2creg::H2cReg;
 use super::io::{AxError, AxIo, poll32};
 use super::keys::{self, KeyCam};
-use super::pci::{Rings, TX_DONE, TxChannel, TxPools, WD_HEAD_BYTES, releases};
+use super::pci::{Rings, TX_DONE, TxChannel, TxPools, WdHead, releases};
 use super::receive::{Event, MAX_PENDING, Mode, Received, Tag};
 use super::regd::Regds;
 use super::scan::{self, EdccaBak, ScanEnd, ScanError, hw_band, wifi_band};
@@ -637,16 +637,18 @@ pub unsafe fn start_variant<I: AxIo>(
             error,
         }),
     };
-    // The RTL8852BE's data path (`rtw89_core_fill_txdesc` and its v0 RX
-    // descriptors; `txd`, `receive` and `ppdu` are the RTL8852C's v1) is the
-    // next layer of its port: until then its start stops here, after
-    // `rtw89_leave_ips`, before its TX pools, and is shut down as any later
-    // failure is.
+    // The RTL8852BE's frames have their own descriptors (`txd`'s and
+    // `pci::Txq::submit_head`'s v0 WD, `rx`, `ppdu` and `receive`'s
+    // variants), but the chip steps of its scan and join (the scan start's
+    // registers, the association's CMAC table and its keys without a DCTL)
+    // are the next layer of its port: until then its start stops here,
+    // after `rtw89_leave_ips`, before its TX pools, and is shut down as any
+    // later failure is.
     let left = left.and_then(|left| match variant {
         Variant::Rtl8852C => Ok(left),
         Variant::Rtl8852B => Err(ScanError {
             step: "tx rings",
-            error: AxError::Mac("the RTL8852BE data path is not ported yet"),
+            error: AxError::Mac("the RTL8852BE scan and join steps are not ported yet"),
         }),
     });
     let left = left.map_err(|e| failed(e.step, e.error)).and_then(|left| {
@@ -1711,7 +1713,8 @@ impl<I: AxIo> Live<I> {
         if self.scan.is_some() {
             return Ok(None);
         }
-        let (ch, head) = txd::management(bytes, self.chan.band, basic)?;
+        let variant = self.rings.variant();
+        let (ch, head) = txd::management_variant(bytes, self.chan.band, basic, variant)?;
         // SAFETY: the caller's contract is `submit`'s, word for word.
         unsafe { self.submit(ch, &head, bytes) }
     }
@@ -1723,7 +1726,9 @@ impl<I: AxIo> Live<I> {
     /// `core.c:1145-1146`; neither before), and `sec`, the hardware key a
     /// Protected frame goes under (`rtw89_core_tx_update_sec_key`), whose
     /// CCMP header [`txd::strip_ccmp`] removed. The key's CAM entry is the
-    /// caller's to have installed ([`Chip::transmit_data`] checks it).
+    /// caller's to have installed ([`Chip::transmit_data`] checks it). On
+    /// the RTL8852BE both heads are its own ([`txd::management_variant`],
+    /// [`txd::data_variant`]) and a Protected frame keeps its CCMP header.
     ///
     /// # Safety
     /// [`start`]'s contract, still holding for this chip.
@@ -1754,7 +1759,9 @@ impl<I: AxIo> Live<I> {
                 ldpc: false,
             },
         };
-        let (ch, head) = txd::data(bytes, tid, eapol, self.chan.band, supported, caps, sec)?;
+        let band = self.chan.band;
+        let variant = self.rings.variant();
+        let (ch, head) = txd::data_variant(bytes, tid, eapol, band, supported, caps, sec, variant)?;
         // SAFETY: the caller's contract is `submit`'s, word for word.
         unsafe { self.submit(ch, &head, bytes) }
     }
@@ -1768,7 +1775,7 @@ impl<I: AxIo> Live<I> {
     unsafe fn submit(
         &mut self,
         ch: TxChannel,
-        head: &[u8; WD_HEAD_BYTES],
+        head: &WdHead,
         bytes: &[u8],
     ) -> Result<Option<Token>, AxError> {
         // SAFETY: the caller's contract; `start` installed the pools for
@@ -1776,7 +1783,7 @@ impl<I: AxIo> Live<I> {
         let queued = unsafe {
             self.rings
                 .txq(&mut self.pools, ch)
-                .submit(&mut self.io, head, bytes)
+                .submit_head(&mut self.io, head, bytes)
         }?;
         match queued {
             Some(page) => {
@@ -2070,6 +2077,12 @@ impl<I: AxIo> Live<I> {
 impl<I: AxIo> Chip for Live<I> {
     fn mac(&self) -> Mac {
         Mac(self.running.mac)
+    }
+
+    /// The chip's `hw_sec_hdr`: the RTL8852CE's (rtw8852c.c:3211) inserts
+    /// the CCMP header, the RTL8852BE's (rtw8852b.c:1004) does not.
+    fn inserts_security_header(&self) -> bool {
+        self.rings.variant() == Variant::Rtl8852C
     }
 
     /// [`Live::service`].

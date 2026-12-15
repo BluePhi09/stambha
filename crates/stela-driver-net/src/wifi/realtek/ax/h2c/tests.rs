@@ -876,3 +876,36 @@ fn rtl8852c_default_cmac_tbl_is_unchanged_by_the_variant() {
     let mut at = H2c::at(0);
     assert_eq!(c.default_cmac_tbl(3), at.default_cmac_tbl(3));
 }
+
+#[test]
+fn rtl8852b_addr_cam_len_is_addr_cam_ent_size() {
+    use crate::wifi::realtek::ax::assoc::AddrCam;
+    // The 60-byte payload's 15 words, after either chip's FWCMD descriptor.
+    let payload_words = |p: &[u8]| -> Vec<u32> {
+        let b = &p[p.len() - 60..];
+        (0..15).map(|i| word(b, i)).collect()
+    };
+    let mut b = H2c::after_download_variant(Variant::Rtl8852B);
+    let mut c = H2c::after_download_variant(Variant::Rtl8852C);
+    for cam in [
+        AddrCam::unassociated(LOCAL),
+        AddrCam::with_bssid(LOCAL, AP),
+        AddrCam::connected(LOCAL, AP, 5),
+    ] {
+        let (_, pb) = b.addr_cam_with(&cam, 0, 0);
+        let (_, pc) = c.addr_cam_with(&cam, 0, 0);
+        let (wb, wc) = (payload_words(&pb), payload_words(&pc));
+        // w1: offset 0, LEN 0x40 (cam.c:635-640) where the RTL8852CE has 0x20.
+        assert_eq!((wb[1], wc[1]), (0x0040_0000, 0x0020_0000));
+        let mut same = wb.clone();
+        same[1] = wc[1];
+        assert_eq!(same, wc);
+    }
+    // The RTL8852CE's bytes are those of an `H2c::at` through the variant.
+    let mut c = H2c::after_download_variant(Variant::Rtl8852C);
+    let cam = AddrCam::connected(LOCAL, AP, 5);
+    assert_eq!(
+        c.addr_cam_with(&cam, 0, 0),
+        H2c::at(0).addr_cam_with(&cam, 0, 0)
+    );
+}
