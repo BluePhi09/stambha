@@ -510,6 +510,23 @@ impl Adapter {
         self.adopts_station() && !matches!(self, Self::Pch(_))
     }
 
+    /// A phone's USB tethering link, by the phone's maker and name: an
+    /// Android phone's RNDIS link or an iPhone's.
+    pub fn tethering(&self) -> Option<&str> {
+        match self {
+            Self::Usb(device) => device.tethering.as_deref(),
+            Self::UsbIphone(device) => Some(&device.tethering),
+            _ => None,
+        }
+    }
+
+    /// An iPhone that has not opened its tethering data path: plugged in
+    /// only to charge, not trusting this PC, or with Personal Hotspot off.
+    /// The network's choice neither waits for it nor prefers it.
+    pub fn idle_phone(&self) -> bool {
+        matches!(self, Self::UsbIphone(device) if !device.opened())
+    }
+
     /// Whether the adapter is a Wi-Fi radio rather than a wired port.
     pub fn wireless(&self) -> bool {
         match self {
@@ -2350,14 +2367,14 @@ fn network_handoff(handoff: &Handoff) -> Handoff {
 pub struct NetworkOptions<'a> {
     /// The network a Wi-Fi adapter joins; `None` leaves Wi-Fi down.
     pub wifi: Option<&'a Network>,
-    /// Bind a trusted iPhone's tethering interface (`--iphone-tethering`).
-    /// Off unless the boot line asked for it.
+    /// Bind a trusted iPhone's tethering interface: every boot does unless
+    /// `--no-iphone-tethering`.
     pub iphone_tethering: bool,
 }
 
 /// [`probe_with_provider`], with `observer` told of each start.
 /// `network` names the Wi-Fi network to join and whether a trusted iPhone's
-/// tethering interface may bind (`--iphone-tethering`).
+/// tethering interface may bind (off with `--no-iphone-tethering`).
 ///
 /// # Safety
 /// As for [`probe_with_provider`]; `observer` drives no device the probe
@@ -3114,8 +3131,8 @@ struct XhciInputs<'a> {
 }
 
 /// Attach an xHCI controller with the boot's iPhone tethering policy: the
-/// phone's tethering interface binds only when the boot line asked for it
-/// (`--iphone-tethering`).
+/// phone's tethering interface binds unless the boot line turned it off
+/// (`--no-iphone-tethering`).
 fn attach_xhci(
     function: &mut Function,
     inputs: &XhciInputs<'_>,

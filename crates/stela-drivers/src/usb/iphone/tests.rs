@@ -318,11 +318,11 @@ fn a_phone_that_arrives_after_boot_is_reported_unused() {
     );
 }
 
-/// With the boot line's option off a phone is what it was before the driver:
+/// With `--no-iphone-tethering` a phone is what it was before the driver:
 /// it keeps the configuration the generic score gives it, nothing of it is
-/// bound or asked, and the log says how to turn tethering on.
+/// bound or asked, and the log says how to turn tethering back on.
 #[test]
-fn a_phone_binds_only_when_the_boot_asked_for_tethering() {
+fn a_phone_binds_unless_the_boot_turned_tethering_off() {
     use alloc::rc::Rc;
     use core::cell::RefCell;
     let mut dma = TestRegion::new(256 * 1024 * 8);
@@ -348,6 +348,85 @@ fn a_phone_binds_only_when_the_boot_asked_for_tethering() {
     assert!(found.iphone_links.is_empty());
     assert_eq!(found.unused[0], (unused, NO_IPHONE_TETHERING));
     assert_eq!(hardware.borrow().setup.len(), asked);
+}
+
+/// A phone plugged in only to charge, or one that does not trust this PC,
+/// that refuses its station address request is left alone: one unused line
+/// saying what its owner can do, no failure, no link, and no bulk setting
+/// selected.
+#[test]
+fn a_phone_that_does_not_answer_is_left_charging_without_a_failure() {
+    use crate::usb::descriptor::SET_INTERFACE;
+    use alloc::rc::Rc;
+    use core::cell::RefCell;
+    let mut dma = TestRegion::new(256 * 1024 * 8);
+    let (controller, hardware) = unconfigured_cancellation_controller_with_configurations(
+        &mut dma,
+        &[attach_configuration()],
+    );
+    hardware.borrow_mut().stall_control = Some(GET_MACADDR);
+    let mut dev = model::addressed_device(&controller, vec![attach_configuration()]);
+    dev.descriptor[8..12].copy_from_slice(&[0xac, 0x05, 0x28, 0x12]);
+    model::select(&mut dev).unwrap();
+    let shared = Rc::new(RefCell::new(controller));
+    let mut found = Found::default();
+    bind(&shared, dev, &mut dma, &mut found);
+    assert!(found.failures.is_empty(), "{:?}", found.failures);
+    assert!(found.iphone_links.is_empty());
+    assert_eq!(
+        found.unused,
+        [(
+            "configuration model interface 2 (iPhone)".into(),
+            NOT_ANSWERED
+        )]
+    );
+    assert!(
+        !hardware
+            .borrow()
+            .setup
+            .iter()
+            .any(|(request, _)| request[1] == SET_INTERFACE),
+        "no bulk setting is selected"
+    );
+}
+
+/// The first receive starts at attach, so a phone with its Personal
+/// Hotspot on has opened the link when the network is chosen; one that
+/// sends nothing (only charging) stays idle, and the choice of macOS's
+/// adapter neither waits for nor prefers it (`Adapter::idle_phone`).
+#[test]
+fn a_phone_is_idle_until_it_sends_and_its_first_receive_starts_at_attach() {
+    use alloc::rc::Rc;
+    use core::cell::RefCell;
+    let mut dma = TestRegion::new(256 * 1024 * 8);
+    let (controller, hardware) = unconfigured_cancellation_controller_with_configurations(
+        &mut dma,
+        &[attach_configuration()],
+    );
+    let mut dev = model::addressed_device(&controller, vec![attach_configuration()]);
+    dev.descriptor[8..12].copy_from_slice(&[0xac, 0x05, 0x28, 0x12]);
+    model::select(&mut dev).unwrap();
+    let shared = Rc::new(RefCell::new(controller));
+    let mut found = Found::default();
+    bind(&shared, dev, &mut dma, &mut found);
+    assert!(found.failures.is_empty(), "{:?}", found.failures);
+    let link = found.iphone_links.pop().unwrap();
+    assert!(link.queued.is_some(), "the first receive starts at attach");
+    let mut adapter = crate::probe::Adapter::UsbIphone(link);
+    // A phone only charging sends nothing: idle, without a carrier.
+    assert!(!adapter.carrier());
+    assert!(adapter.idle_phone());
+    // The receive submitted at attach takes the phone's first transfer
+    // with no turn of the link in between.
+    hardware
+        .borrow_mut()
+        .extend_bulk(7, [ncm_block(&[&[0x2a; 60]])]);
+    let crate::probe::Adapter::UsbIphone(link) = &mut adapter else {
+        unreachable!()
+    };
+    assert!(!link.carrier(), "its carrier answer is still to come");
+    assert!(link.opened());
+    assert!(!adapter.idle_phone());
 }
 
 #[test]

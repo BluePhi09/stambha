@@ -99,7 +99,7 @@ fn on(option: &str) -> bool {
     value(option) == "on"
 }
 
-fn forks() -> [Fork; 26] {
+fn forks() -> [Fork; 27] {
     [
         Fork {
             valid: &["--acpi-hardware"],
@@ -317,6 +317,12 @@ fn forks() -> [Fork; 26] {
             bad: &[],
             duplicate: None,
         },
+        Fork {
+            valid: &["--no-iphone-tethering"],
+            set: |o, _| o.no_iphone_tethering = true,
+            bad: &[],
+            duplicate: None,
+        },
     ]
 }
 
@@ -364,7 +370,8 @@ fn setup_lines_and_the_stick_s_choices_mean_what_they_meant() {
         assert_eq!(options.gpu_aspm, None);
         assert!(!options.hle && options.hle_off.is_empty());
         assert!(!options.core_trial);
-        assert!(!options.iphone_tethering);
+        // The boot's defaults turn it on (apply_feature_defaults).
+        assert!(!options.iphone_tethering && !options.no_iphone_tethering);
         assert!(options.tier2.is_none() && !options.tier2_check && !options.tier2_runs());
         assert!(options.pack_preload.is_none() && !options.pack_preload());
         assert!(options.host_cursor.is_none() && options.host_cursor());

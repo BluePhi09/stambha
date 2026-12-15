@@ -40,9 +40,13 @@ pub const VERIFY_ON_READ: &str = "--verify-on-read";
 pub const UPDATE_RESTORE: &str = mount_interface::UPDATE_RESTORE_OPTION;
 pub const EXTERNAL_DISKS: &str = "--external-disks";
 /// Tether a trusted iPhone's Personal Hotspot into the guest
-/// (`--iphone-tethering`): the phone's USB tethering interface is bound only
-/// with this option, and only beside `--guest-network`.
+/// (`--iphone-tethering`). Every boot does by default now
+/// ([`System::apply_feature_defaults`]); the option is still taken, so a
+/// stick line that names it keeps starting.
 pub const IPHONE_TETHERING: &str = "--iphone-tethering";
+/// Leaves an iPhone's USB tethering interface unbound, where every boot
+/// binds it by default: the phone is then what it was before the driver.
+pub const NO_IPHONE_TETHERING: &str = "--no-iphone-tethering";
 pub const NATIVE_CORES: &str = "--native-cores";
 pub const GUEST_PES: &str = "--guest-pes";
 /// The board's code window in MiB (`--code-window MIB`), in place of the
@@ -1020,10 +1024,13 @@ pub struct System {
     /// adapter of its own (`--guest-network`).
     pub guest_network: bool,
     /// Bind a trusted iPhone's USB tethering interface, whose Personal
-    /// Hotspot can then be the guest's network (`--iphone-tethering`). Off
-    /// by default; without it the phone's vendor interface is reported
-    /// unused, as before the driver.
+    /// Hotspot can then be the guest's network (`--iphone-tethering`). A
+    /// parsed line keeps what it says; the boot turns it on unless
+    /// `--no-iphone-tethering` ([`System::apply_feature_defaults`]).
     pub iphone_tethering: bool,
+    /// Keep an iPhone's tethering interface unbound, its vendor interface
+    /// reported unused as before the driver ([`NO_IPHONE_TETHERING`]).
+    pub no_iphone_tethering: bool,
     /// Give the guest's SMC a battery and AC adapter: the host's
     /// (`--battery`) or a synthetic one (`--test-battery PERCENT,STATE`).
     /// Without either the SMC answers as the Mac mini's.
@@ -1168,6 +1175,7 @@ impl Default for System {
             external_disks: false,
             guest_network: false,
             iphone_tethering: false,
+            no_iphone_tethering: false,
             battery: None,
             ssid: None,
             wifi_key: None,
@@ -1433,6 +1441,11 @@ impl System {
         if self.no_acpi_hardware {
             self.acpi_hardware = false;
         }
+        // An iPhone's USB tethering is on for every boot (experimental): a
+        // phone with Personal Hotspot on is used like a USB Ethernet port,
+        // and one plugged in only to charge is left without a link.
+        // `--iphone-tethering`, which turned it on before, is still taken.
+        self.iphone_tethering = !self.no_iphone_tethering;
     }
 
     /// Whether the pointer is shown at the host's position: on unless
@@ -1775,6 +1788,7 @@ impl fmt::Display for System {
         line.flag(EXTERNAL_DISKS, self.external_disks)?;
         line.flag("--guest-network", self.guest_network)?;
         line.flag(IPHONE_TETHERING, self.iphone_tethering)?;
+        line.flag(NO_IPHONE_TETHERING, self.no_iphone_tethering)?;
         line.flag(BATTERY, self.battery == Some(Battery::Host))?;
         line.value(
             TEST_BATTERY,

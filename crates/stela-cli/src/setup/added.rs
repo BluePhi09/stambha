@@ -224,6 +224,33 @@ mod tests {
         );
     }
 
+    /// iPhone tethering's off switch, and the option that turned it on
+    /// before it was on by default, survive an update as the user wrote them.
+    #[test]
+    fn an_update_keeps_the_iphone_tethering_options() {
+        let setup = "--system --input --guest-network\n";
+        let (line, added) = merged(
+            setup,
+            "--system --input --guest-network --no-iphone-tethering\n",
+            setup,
+        );
+        assert_eq!(
+            line,
+            "--system --input --guest-network --no-iphone-tethering\n"
+        );
+        assert_eq!(added.kept, ["--no-iphone-tethering"]);
+        let (line, added) = merged(
+            setup,
+            "--system --input --guest-network --iphone-tethering\n",
+            setup,
+        );
+        assert_eq!(
+            line,
+            "--system --input --guest-network --iphone-tethering\n"
+        );
+        assert!(added.dropped.is_empty());
+    }
+
     #[test]
     fn an_added_option_that_needs_a_later_one_stays_with_it() {
         let (line, added) = merged("--system", "--system --lid-sleep --lid method", "--system");

@@ -63,6 +63,13 @@ const CARRIER_US: u64 = 1_000_000;
 /// xHCI's Incompatible Device Error, which only retiring the slot ends.
 const INCOMPATIBLE_DEVICE: u32 = 22;
 
+/// Why an iPhone whose tethering interface did not answer is left alone:
+/// a phone plugged in only to charge, or one that does not trust this PC,
+/// is not a failure, and this says what its owner can do.
+pub(crate) const NOT_ANSWERED: &str = "USB tethering not used: the iPhone did not answer \
+     (it may be plugged in only to charge). To use its Personal Hotspot, unlock it, trust \
+     this computer, turn on Personal Hotspot and restart";
+
 /// How the phone frames received Ethernet traffic.
 #[derive(Clone, Copy, Debug)]
 enum Framing {
@@ -210,6 +217,8 @@ pub struct UsbIphone {
     /// Transfers and frames dropped as damaged, as usbnet counts `rx_errors`.
     rx_dropped: u64,
     pub location: String,
+    /// The phone's maker and name, for the boot log's tethering line.
+    pub tethering: String,
 }
 
 fn link_error(error: BlockError) -> LinkError {
@@ -292,22 +301,27 @@ fn ncm_frames(bytes: &[u8], dropped: &mut u64) -> Vec<Vec<u8>> {
 }
 
 impl UsbIphone {
+    /// The phone's link, or none when the phone does not answer its
+    /// station address request or the bulk setting's selection: a phone
+    /// plugged in only to charge, or one that does not trust this PC, is
+    /// left as it is ([`NOT_ANSWERED`]). A phone that left its port, or
+    /// memory that ran out, is a failure.
     pub(super) fn new(
         controller: Shared,
         device: &Device,
         binding: Binding,
         dma: &mut dyn DmaAllocator,
-    ) -> Result<Self, BlockError> {
+    ) -> Result<Option<Self>, BlockError> {
         let control = u16::from(binding.interface);
         let (mac, framing) = {
             let mut host = controller.borrow_mut();
             let mut c = host.device(device.id)?;
             let request = setup(0xc0, GET_MACADDR, 0, control, CONTROL_LENGTH);
-            let reply = c.control(request, &[])?;
+            let Ok(reply) = c.control(request, &[]) else {
+                return Ok(None);
+            };
             if reply.len() < 6 {
-                return Err(BlockError::Unsupported(
-                    "iPhone tethering without a station address",
-                ));
+                return Ok(None);
             }
             let mut mac = Mac([0; 6]);
             mac.0.copy_from_slice(&reply[..6]);
@@ -347,10 +361,12 @@ impl UsbIphone {
                     control,
                     0,
                 );
-                c.control(request, &[])?;
+                if c.control(request, &[]).is_err() {
+                    return Ok(None);
+                }
             }
         }
-        Ok(Self {
+        let mut link = Self {
             controller,
             id: device.id,
             binding,
@@ -370,7 +386,20 @@ impl UsbIphone {
             carrier_errors: 0,
             rx_dropped: 0,
             location: format!("{} ({})", device.location, device.name()),
-        })
+            tethering: device.maker_and_name(),
+        };
+        // The first receive starts now, as Linux `ipheth_open` submits it,
+        // so a phone with its Personal Hotspot on has opened the link by
+        // the time the network is chosen ([`UsbIphone::opened`]). A submit
+        // that fails is tried again at the link's first turn.
+        let _ = link.pump();
+        Ok(Some(link))
+    }
+
+    /// Whether the phone has opened its tethering data path: a transfer
+    /// came in. A phone only charging, or not trusting this PC, never does.
+    pub fn opened(&self) -> bool {
+        self.confirmed
     }
 
     /// One look at the endpoint reset under way: whether none runs any more.

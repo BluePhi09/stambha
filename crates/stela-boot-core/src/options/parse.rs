@@ -348,6 +348,7 @@ impl ParseState<'_> {
             }
             "--guest-network" => options.guest_network = true,
             IPHONE_TETHERING => options.iphone_tethering = true,
+            NO_IPHONE_TETHERING => options.no_iphone_tethering = true,
             BATTERY => {
                 if options.battery.replace(Battery::Host).is_some() {
                     return Err(Error::DuplicateBattery);

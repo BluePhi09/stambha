@@ -498,8 +498,9 @@ pub struct Controller {
     /// reported unused, never configured or sent a command.
     mass_storage_unused: bool,
     /// Whether a trusted iPhone's tethering interface may bind
-    /// ([`Started::with_iphone_tethering`]): off unless the boot line asked
-    /// for it, then the phone's vendor interface is reported unused.
+    /// ([`Started::with_iphone_tethering`]): on for every boot unless the
+    /// line has `--no-iphone-tethering`; off, the phone's vendor interface
+    /// is reported unused.
     iphone_tethering: bool,
     /// Transfer events that arrived while waiting for something else.
     pending: Vec<Event>,
@@ -1593,7 +1594,7 @@ impl Started {
     }
 
     /// Allow a trusted iPhone's tethering interface to bind
-    /// (`--iphone-tethering`): the phone must already trust this computer
+    /// (every boot unless `--no-iphone-tethering`): the phone must already trust this computer
     /// and have Personal Hotspot on, and its link can then be the guest's
     /// network. Without this the interface is reported unused
     /// ([`bind::NO_IPHONE_TETHERING`]), never configured.

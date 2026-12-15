@@ -365,11 +365,18 @@ fn start(handoff: u64) -> Started {
     };
     // Sound and the lent Bluetooth controller are on for every input boot
     // unless --no-audio or --no-bluetooth-lend; each falls back by itself.
+    // An iPhone's USB tethering is on for every boot unless
+    // --no-iphone-tethering.
     options.apply_feature_defaults();
     output::arguments(format_args!(
-        "FEATURES sound {} Bluetooth lend {}\n",
+        "FEATURES sound {} Bluetooth lend {} iPhone tethering {}\n",
         if options.audio { "on" } else { "off" },
         if options.bluetooth_lend { "on" } else { "off" },
+        if options.iphone_tethering {
+            "on"
+        } else {
+            "off"
+        },
     ));
     // Before any processor asks for its speed ([`ask_for_speed`]). A
     // low-power laptop's default is decided later (`balance_processors`).

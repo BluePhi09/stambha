@@ -622,17 +622,40 @@ fn chosen_disk_round_trips_and_the_mount_refuses_it_unreplaced() {
     assert!(System::parse_resolved(&resolved).is_ok());
 }
 
+/// An iPhone's USB tethering is on for every boot: a line without either
+/// option gets it from the boot's defaults, `--no-iphone-tethering` turns it
+/// off and wins over a hand-written `--iphone-tethering`, and the old option
+/// a stick line may still hold keeps parsing. Each line round-trips as
+/// written, so setup's lines are unchanged.
 #[test]
-fn the_iphone_tethering_option_is_off_by_default_and_round_trips() {
-    let plain = round_trip("--system --guest-network");
-    assert!(plain.guest_network && !plain.iphone_tethering);
+fn iphone_tethering_is_on_for_every_boot_unless_turned_off() {
+    let mut plain = round_trip("--system --guest-network");
+    assert!(plain.guest_network && !plain.iphone_tethering && !plain.no_iphone_tethering);
     assert_eq!(plain.to_string(), "--system --guest-network");
-    let tethering = round_trip("--system --guest-network --iphone-tethering");
-    assert!(tethering.guest_network && tethering.iphone_tethering);
-    assert_eq!(
-        tethering.to_string(),
-        "--system --guest-network --iphone-tethering"
-    );
+    plain.apply_feature_defaults();
+    assert!(plain.iphone_tethering, "on by default");
+    let mut bare = round_trip("--system");
+    bare.apply_feature_defaults();
+    assert!(bare.iphone_tethering, "on without --guest-network too");
+    assert!(!System::default().to_string().contains(NO_IPHONE_TETHERING));
+
+    let line = format!("--system --guest-network {NO_IPHONE_TETHERING}");
+    let mut off = round_trip(&line);
+    assert!(off.no_iphone_tethering);
+    assert_eq!(off.to_string(), line);
+    off.apply_feature_defaults();
+    assert!(!off.iphone_tethering, "--no-iphone-tethering turns it off");
+
+    let old = "--system --guest-network --iphone-tethering";
+    let mut kept = round_trip(old);
+    assert!(kept.iphone_tethering);
+    assert_eq!(kept.to_string(), old, "an old stick line still parses");
+    kept.apply_feature_defaults();
+    assert!(kept.iphone_tethering);
+
+    let mut both = round_trip("--system --iphone-tethering --no-iphone-tethering");
+    both.apply_feature_defaults();
+    assert!(!both.iphone_tethering, "--no-iphone-tethering wins");
 }
 
 /// `--medium-read-ahead` takes the install medium's read-ahead in 1 MiB
