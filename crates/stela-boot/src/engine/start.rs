@@ -630,6 +630,10 @@ fn open_host(
     // A machine state from before it named its ECID: the system's own boot
     // ticket names it.
     let adopt_ecid = !named && options.install.is_none();
+    // An unfinished update's journal is settled before the disk is read.
+    if options.undo_journal.is_some() {
+        devices.preboot = devices.preboot.take().map(super::update::settle);
+    }
     let built = devices.preboot.take().map(|partition| {
         from_disk(
             partition,
@@ -810,6 +814,18 @@ fn open_storage(handoff: &'static Handoff, options: &Options, host: &mut OpenedH
     });
     let (backing, nor) = match backing {
         Some(partition) if state_in_storage => {
+            // The Mac's disk and its machine state go back together.
+            let partition = match options.undo_journal.is_some() {
+                true => super::update::guard(
+                    partition,
+                    options.update_restore,
+                    restore::inventory(handoff)
+                        .ok()
+                        .map(|manifest| manifest.product_build.clone())
+                        .as_deref(),
+                ),
+                false => partition,
+            };
             let (namespace, state) = nor::split(partition);
             (Some(namespace), Some(state))
         }
@@ -2745,6 +2761,7 @@ fn prepare_restore(
         (Some(_), false, true) => restore::Mode::DevelopmentInstall,
         (Some(_), false, false) => restore::Mode::Install,
         (Some(_), true, false) => restore::Mode::Update,
+        (Some(_), true, true) => restore::Mode::DevelopmentUpdate,
         (None, _, false) => restore::Mode::Study,
         _ => unreachable!("validated restore-mode combination"),
     };
@@ -3700,6 +3717,7 @@ fn start_devices(
             && !options.guest_network
             && translation_store.is_none()
             && fdr_partition.is_none()
+            && options.undo_journal.is_none()
         {
             output::arguments(format_args!("{}", stela_boot_core::laptop::UNREAD));
             (
@@ -3744,6 +3762,7 @@ fn start_devices(
             // No probe callback can borrow this dispatcher stack on timeout.
             let owned_targets: Vec<_> = targets.iter().map(|target| (**target).clone()).collect();
             let owned_preboot = options.preboot.clone();
+            let owned_journal = options.undo_journal;
             let owned_usb = options.usb_storage.clone();
             let owned_wifi = wifi_network(handoff, options)
                 .or_else(|| scan_only_wifi(handoff, options, wants_network));
@@ -3808,6 +3827,7 @@ fn start_devices(
                             store: translation_store,
                             log: log_partition,
                             fdr: fdr_partition,
+                            journal: owned_journal,
                             usb_disks: &owned_usb,
                             wifi: owned_wifi.as_ref(),
                             iphone_tethering: owned_iphone_tethering,
@@ -3843,6 +3863,7 @@ fn start_devices(
                 store,
                 log,
                 fdr,
+                journal,
                 inputs,
                 mut links,
                 network_account,
@@ -3902,6 +3923,11 @@ fn start_devices(
             // or stop in the GPU's start below is kept on the USB.
             if let Some(log) = log {
                 crate::log_file::resume(log);
+            }
+            // The update's undo journal, in files of the stick's data
+            // partition (`update::journal`).
+            if let Some(journal) = journal {
+                super::update::keep_stick(journal);
             }
             let work = kernel_work.inspect_err(|reason| {
                 if options.boots_macos() {

@@ -75,6 +75,7 @@ mod medium;
 mod ownership;
 #[cfg(unix)]
 pub(crate) use ownership::hand_to_invoker;
+mod journal;
 mod prepare;
 mod record;
 mod release;
@@ -156,7 +157,7 @@ const CHOOSER_SECONDS: u32 = 5;
 /// The startup choice that installs macOS onto a setup's one install.
 const INSTALL_CHOICE: &str = "Install macOS";
 /// The startup choice that updates a setup's one install in place.
-const UPDATE_CHOICE: &str = "Update macOS";
+const UPDATE_CHOICE: &str = "Update macOS, keep my files";
 thread_local! {
     /// Whether several plugged-in sticks hold Stela, so that a command a
     /// message names must name its stick.

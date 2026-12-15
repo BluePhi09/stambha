@@ -359,9 +359,7 @@ impl Constraint {
                 "--install requires --bundle, --storage and --nor; refuses --restore-study, --preboot and --survey"
             }
             Self::UpdateDependency => "--update-restore applies to --install",
-            Self::DevelopmentRestore => {
-                "--development-restore requires an erase --install and refuses --update-restore"
-            }
+            Self::DevelopmentRestore => "--development-restore requires --install",
             Self::VerifyDependency => "--verify-on-read applies to --install and --restore-study",
             Self::PrebootSelection => {
                 "--boot-volume, --boot-command, --safe-boot, --maintenance-write, --upgrade, --paired-recovery and --system-recovery \

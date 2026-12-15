@@ -316,6 +316,14 @@ impl ParseState<'_> {
             "--survey" => options.survey = true,
             VERIFY_ON_READ => options.verify_on_read = true,
             UPDATE_RESTORE => options.update_restore = true,
+            UNDO_JOURNAL => {
+                options.undo_journal = Some(
+                    value()
+                        .ok_or(Error::MissingInstallSource)?
+                        .parse()
+                        .map_err(|_| Error::MissingInstallSource)?,
+                )
+            }
             "--development-restore" => options.development_restore = true,
             "--idle-skip" => options.idle_skip = true,
             NO_IBPB => options.no_ibpb = true,

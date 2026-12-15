@@ -65,6 +65,9 @@ pub const TIMER_DELAY_MICROS: core::ops::RangeInclusive<u64> = 100..=100_000;
 /// take the mode its EDID prefers.
 pub const DISPLAY_SIZE: &str = "--display-size";
 pub const MAINTENANCE_WRITE: &str = "--maintenance-write";
+/// The stick holds an undo journal for a macOS update in place
+/// (`stela_runtime::pc::undo_journal`), which a boot settles first.
+pub const UNDO_JOURNAL: &str = stela_loader::mount_interface::UNDO_JOURNAL_OPTION;
 /// Host kernels for AMX register operations (`--amx-native on|off|off:OPS`):
 /// on by default; off leaves every one to the reference model, `off:` and
 /// operations' mnemonics, comma separated, those ([`AmxModel`]).
@@ -815,9 +818,15 @@ pub struct System {
     pub verify_on_read: bool,
     /// Restore with the inventory's Update identity (`--update-restore`).
     pub update_restore: bool,
+    /// The stick's data partition that holds an undo journal
+    /// ([`UNDO_JOURNAL`]), by its unique GUID: the boot settles the journal
+    /// before it reads the Mac's disk, and an update restore runs under it.
+    pub undo_journal: Option<Guid>,
     /// Use restored's development-board policy to keep and report FDR
-    /// failures while allowing the erase restore to continue
-    /// (`--development-restore`), a degraded mode.
+    /// failures while allowing the restore to continue
+    /// (`--development-restore`), a degraded mode. An update needs it too
+    /// when the disk's system was installed so ([`Self::development_board`]):
+    /// its tickets are the development board's.
     pub development_restore: bool,
     /// The disk's system was installed by a development restore, so it boots
     /// as the same development board; set from its bundle, not a flag.
@@ -1121,6 +1130,7 @@ impl Default for System {
             medium_read_ahead: None,
             verify_on_read: false,
             update_restore: false,
+            undo_journal: None,
             development_restore: false,
             development_board: false,
             survey: false,
@@ -1796,6 +1806,7 @@ impl fmt::Display for System {
         line.value(MEDIUM_READ_AHEAD, self.medium_read_ahead)?;
         line.flag(VERIFY_ON_READ, self.verify_on_read)?;
         line.flag(UPDATE_RESTORE, self.update_restore)?;
+        line.value(UNDO_JOURNAL, self.undo_journal)?;
         line.flag("--development-restore", self.development_restore)?;
         for serial in &self.usb_storage {
             line.value("--usb-storage", Some(serial))?;

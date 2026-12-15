@@ -65,11 +65,28 @@ pub(super) fn prepare_restore_bundles(
     Ok((product_version, build, prepared))
 }
 
+/// Refuse a build of a later release than every tested one, before anything
+/// is downloaded or erased for it.
+pub(super) fn supported_release(environment: &Environment<'_>, build: &str) -> Result<()> {
+    // A release past every build whose display values are recovered would be
+    // served an older link version, which panics its display driver. 27.3 is
+    // recovered, not tested: setup and `update` take it with the usual note.
+    anyhow::ensure!(
+        !(builds::later_train(builds::RECOVERED, build)
+            && builds::later_train(environment.builds, build)),
+        "macOS {build} is newer than this Stambha supports and would stop before it shows a \
+         picture; use macOS {} or older",
+        builds::RECOVERED[0].version
+    );
+    Ok(())
+}
+
 /// Refuse `ipsw`, of macOS `build`, unless setup supports that build.
 /// A macOS 27 build Stela was not tested with is admitted with a note.
 pub(super) fn supported(environment: &Environment<'_>, ipsw: &Path, build: &str) -> Result<()> {
     let entry = builds::find_in(environment.builds, build)
         .map_err(|error| anyhow::anyhow!("{}: {error}", ipsw.display()))?;
+    supported_release(environment, build)?;
     if entry.build != build {
         eprintln!(
             "Note: macOS {build} is not tested with Stambha yet; it is treated as {}",
