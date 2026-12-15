@@ -235,7 +235,7 @@ pub(super) fn plan_with_controller(
         }
         cdc::COMMUNICATIONS => cdc::plan(interface, all),
         bluetooth::CLASS => bluetooth::Binding::new(device, interface).map(Plan::Bluetooth),
-        // Without `--iphone-tethering` no driver takes the interface.
+        // With `--no-iphone-tethering` no driver takes the interface.
         0xff if interface.subclass == iphone::SUBCLASS
             && interface.protocol == iphone::PROTOCOL
             && controller.is_none_or(|c| c.iphone_tethering) =>
@@ -328,7 +328,7 @@ pub(super) fn select_with_controller(
     // dropped, or whose tethering interface does not plan, is skipped —
     // binding would reject it, and a later configuration may carry a usable
     // one — and a phone with no such configuration falls to the score below.
-    // Without `--iphone-tethering` every phone does, so it keeps the
+    // With `--no-iphone-tethering` every phone does, so it keeps the
     // configuration it had before the driver.
     let tethering = match controller.is_none_or(|c| c.iphone_tethering) {
         true => iphone::configurations(device),

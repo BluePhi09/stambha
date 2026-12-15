@@ -29,10 +29,10 @@ const HIDDEN: &str = "<ssid>";
 /// iPhone, in probe order: the first with carrier; else, when a Wi-Fi
 /// network is configured (`--wifi`) or macOS's own Wi-Fi menu is to choose
 /// one, the first Wi-Fi adapter, whose keeper joins that network once the
-/// guest owns it; else the first attached iPhone, whose carrier is down
-/// until a transfer has completed (`UsbIphone::carrier`), so its place here
-/// is about it being there, not about its Hotspot being on: the guest's link
-/// comes up when the phone does, without reselecting another adapter; else
+/// guest owns it; else the first iPhone that has opened its tethering link
+/// (`UsbIphone::opened`; the caller leaves out one only charging), whose
+/// carrier is down until its first carrier answer: the guest's link comes
+/// up when the phone's does, without reselecting another adapter; else
 /// the first. A Wi-Fi adapter has no carrier before its keeper runs, so on a
 /// laptop whose Ethernet port precedes its Wi-Fi and has no cable, the first
 /// adapter was always the empty port and macOS had no network although Wi-Fi

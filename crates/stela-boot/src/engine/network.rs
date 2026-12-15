@@ -75,14 +75,16 @@ impl Links {
 
     /// The adapters with carrier now first, each group in probe order: a
     /// cable in the second of two adapters is tried first, not after the
-    /// first adapter's whole wait for a link.
+    /// first adapter's whole wait for a link. An iPhone that has not opened
+    /// its tethering link (only charging, say) comes last, so no other
+    /// adapter waits behind its link wait.
     fn carrier_first(&mut self) {
         let carriers = self.carriers();
         let mut paired: Vec<(bool, Adapter)> = carriers
             .into_iter()
             .zip(core::mem::take(&mut self.devices))
             .collect();
-        paired.sort_by_key(|(carrier, _)| !carrier);
+        paired.sort_by_key(|(carrier, device)| (!carrier, device.idle_phone()));
         self.devices = paired.into_iter().map(|(_, device)| device).collect();
     }
 }
@@ -1202,9 +1204,10 @@ fn station_address(link: &mut RootLink, who: &str) -> bool {
 impl GuestNetwork {
     /// The first adapter left in `links` with carrier now; else, with a
     /// Wi-Fi network configured or saved, the first Wi-Fi adapter; else the
-    /// first attached iPhone (its carrier is down until a transfer has
-    /// completed, so a plugged-in phone counts even before its Hotspot is
-    /// on); else the first one left (`network_link::usable_guest_adapter`),
+    /// first iPhone that has opened its tethering link (its carrier is down
+    /// until its first carrier answer; one plugged in only to charge never
+    /// opens it, and is neither preferred nor waited for); else the first
+    /// one left (`network_link::usable_guest_adapter`),
     /// among those with a usable station address ([`station_address`]). The mount's own client, when it
     /// runs, has taken its adapter first ([`HostNetwork::open`]), so the
     /// guest never takes the only adapter with a cable from an install.
@@ -1229,10 +1232,11 @@ impl GuestNetwork {
             .iter()
             .map(|device| device.wireless())
             .collect();
+        // An iPhone only charging is not waited for: its link never comes.
         let unawaited: Vec<bool> = links
             .devices
             .iter()
-            .map(|device| device.unawaited())
+            .map(|device| device.unawaited() || device.idle_phone())
             .collect();
         if scan_only && network_link::wired_wait(&carriers, &wireless, &unawaited) {
             let start = output::now();
@@ -1251,10 +1255,13 @@ impl GuestNetwork {
                 output::millis_since(start)
             ));
         }
+        // Only an iPhone that opened its tethering link is preferred: with
+        // tethering on for every boot, a phone plugged in to charge must
+        // not take macOS's network from an Ethernet port without a cable.
         let iphone: Vec<bool> = links
             .devices
             .iter()
-            .map(|device| matches!(device, Adapter::UsbIphone(_)))
+            .map(|device| matches!(device, Adapter::UsbIphone(_)) && !device.idle_phone())
             .collect();
         // A saved network counts as configured too: with no cable, macOS's
         // network goes to the Wi-Fi chip that joins it, where 0.6.1 gave it

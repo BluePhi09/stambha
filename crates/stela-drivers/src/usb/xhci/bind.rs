@@ -33,9 +33,9 @@ pub(crate) const AFTER_BOOT_TETHERING: &str = "USB tethering turned on after mac
      is not used: keep the phone plugged in with USB tethering on and restart";
 
 /// Why an iPhone's tethering interface is not started when the boot line
-/// did not ask for it: the driver is new and its option is off by default.
-pub(crate) const NO_IPHONE_TETHERING: &str = "an iPhone's tethering is off for this boot: \
-     add --iphone-tethering to the startup line to use its Personal Hotspot";
+/// turned it off (`--no-iphone-tethering`); every other boot starts it.
+pub(crate) const NO_IPHONE_TETHERING: &str = "an iPhone's USB tethering is off for this boot \
+     (--no-iphone-tethering): remove that option from the startup line to use its Personal Hotspot";
 
 /// Why a disk is not started on a controller started without mass storage
 /// ([`Started::without_mass_storage`]): its caller takes no disk from it.
@@ -229,8 +229,15 @@ pub(crate) fn bind_with_provider(
             }
             Plan::Ethernet(plan) => cdc::UsbNet::new(shared.clone(), &device, plan, dma)
                 .map(|link| found.links.push(link)),
+            // A phone that does not answer its tethering requests is left
+            // charging, with one line saying so, not a failure.
             Plan::Iphone(binding) => iphone::UsbIphone::new(shared.clone(), &device, binding, dma)
-                .map(|link| found.iphone_links.push(link)),
+                .map(|link| match link {
+                    Some(link) => found.iphone_links.push(link),
+                    None => found
+                        .unused
+                        .push((format!("{location} (iPhone)"), iphone::NOT_ANSWERED)),
+                }),
             Plan::VendorEthernet(binding) => {
                 match ethernet::UsbEthernet::new(shared.clone(), &device, binding, dma, firmware) {
                     Ok(link) => found.vendor_links.push(link),

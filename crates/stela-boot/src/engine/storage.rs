@@ -2244,12 +2244,18 @@ pub unsafe fn open(
     for device in &mut links.devices {
         // Each phone sharing its connection over USB is named, so a boot
         // log shows the phone was found and used like a USB Ethernet port.
+        // An iPhone's driver is experimental, and the line says so.
         if let Some(phone) = device.tethering() {
-            output::arguments(format_args!(
-                "USB tethering: {phone} ({}, {})\n",
-                device.driver(),
-                device.location()
-            ));
+            match device {
+                stela_drivers::probe::Adapter::UsbIphone(_) => output::arguments(format_args!(
+                    "USB tethering: {phone} (iPhone, experimental)\n"
+                )),
+                _ => output::arguments(format_args!(
+                    "USB tethering: {phone} ({}, {})\n",
+                    device.driver(),
+                    device.location()
+                )),
+            }
         }
         let stela_drivers::probe::Adapter::UsbIphone(phone) = device else {
             continue;

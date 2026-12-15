@@ -48,7 +48,7 @@ Stuck? **[Join the Discord](https://discord.gg/M66z9fPJy5)**: help, hardware rep
 | Firmware | 64-bit UEFI with Secure Boot off |
 | GPU | NVIDIA GeForce GTX 16 or RTX 20/30/40/50 series. Laptops with a MUX switch: use dGPU-only mode. AMD and Intel: experimental |
 | Disk | NVMe, or SATA in AHCI mode, with **60 GB or more of unallocated space** (shrink a partition, leave the space empty) |
-| Network | Ethernet (Intel, Realtek, Broadcom, Aquantia, Qualcomm Atheros, common USB adapters) or Wi-Fi: Realtek RTL8852CE works, the other cards listed above should work. To install over Wi-Fi, pick a network in the boot menu first. Broadcom and Realtek RTL8852BE Wi-Fi: no driver yet. No cable or Wi-Fi? Plug in an Android phone and turn on USB tethering before you start the PC (new, not yet tested on real phones) |
+| Network | Ethernet (Intel, Realtek, Broadcom, Aquantia, Qualcomm Atheros, common USB adapters) or Wi-Fi: Realtek RTL8852CE works, the other cards listed above should work. To install over Wi-Fi, pick a network in the boot menu first. Broadcom and Realtek RTL8852BE Wi-Fi: no driver yet. No cable or Wi-Fi? Plug in an Android phone and turn on USB tethering before you start the PC (new, not yet tested on real phones). iPhone USB tethering: experimental, on by default: the iPhone must already trust this PC and have Personal Hotspot on before you start the PC; `--no-iphone-tethering` turns it off |
 | USB stick | 8 GB or more |
 
 </details>
