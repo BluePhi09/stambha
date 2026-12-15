@@ -74,7 +74,6 @@ pub fn reason(vendor: u16, device: u16) -> Option<&'static str> {
             0x4354
             | 0x4355
             | 0x4365
-            | 0x43a3
             | 0x43ba..=0x43bc
             | 0x43c3..=0x43c5
             | 0x43ca..=0x43cc

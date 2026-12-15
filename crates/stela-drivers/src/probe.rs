@@ -119,7 +119,12 @@ pub fn wifi_starts(function: &crate::bus::pci::Identity) -> bool {
             || crate::net::wifi::realtek::chip::RTL8821C
                 .devices
                 .contains(&function.device));
-    rtl8852ce(function) || rtl8852be(function) || (wireless && (intel || mt792x || rtw88))
+    // The BCM4350 (experimental), a FullMAC chip.
+    let brcmfmac =
+        crate::net::wifi::broadcom::Chip::of_pci(function.vendor, function.device).is_some();
+    rtl8852ce(function)
+        || rtl8852be(function)
+        || (wireless && (intel || mt792x || rtw88 || brcmfmac))
 }
 
 /// A controller refusal keeps its original typed details for boot diagnostics.
@@ -159,6 +164,9 @@ pub enum Error {
     /// An RTL8852BE's failure: the RTL8852CE's error it holds, which the
     /// boot log words for the RTL8852BE ([`rtl8852be`]).
     Rtl8852be(Box<Error>),
+    /// A Broadcom BCM4350 that became no station (experimental), at the
+    /// step its error names.
+    BroadcomWifi(Box<native::broadcom_wifi::BringUpError>),
     /// An Intel, MT7925 or RTL8822CE Wi-Fi function its claim kept sealed,
     /// with Bus Master off, because no reset proved it quiescent
     /// (`native::wifi_claim`).
@@ -209,6 +217,7 @@ impl fmt::Display for Error {
                 }
                 error => error.fmt(f),
             },
+            Self::BroadcomWifi(error) => write!(f, "brcmfmac: {error}"),
             Self::WifiClaim(chip, error) => write!(f, "Wi-Fi claim: {}: {error}", chip.name()),
             Self::WifiBusMaster(error, cleared) => {
                 write!(
@@ -455,6 +464,8 @@ pub enum Adapter {
     RealtekWifi(Box<native::Located<native::RealtekWifi>>),
     /// An RTL8852CE station (rtw89).
     Rtw89Wifi(Box<native::Located<native::Rtw89Wifi>>),
+    /// A Broadcom BCM4350 FullMAC station (brcmfmac), experimental.
+    BroadcomWifi(Box<native::Located<native::broadcom_wifi::Wifi>>),
 }
 
 impl Adapter {
@@ -477,6 +488,7 @@ impl Adapter {
             Self::MediatekWifi(_) => "mt792x",
             Self::RealtekWifi(_) => "rtw88_8822ce",
             Self::Rtw89Wifi(_) => "rtw89",
+            Self::BroadcomWifi(_) => "brcmfmac",
             Self::UsbVendor(device) => device.driver(),
         }
     }
@@ -503,7 +515,10 @@ impl Adapter {
         match self {
             #[cfg(feature = "native-acpi")]
             Self::IntelWifi(_) => true,
-            Self::MediatekWifi(_) | Self::RealtekWifi(_) | Self::Rtw89Wifi(_) => true,
+            Self::MediatekWifi(_)
+            | Self::RealtekWifi(_)
+            | Self::Rtw89Wifi(_)
+            | Self::BroadcomWifi(_) => true,
             _ => false,
         }
     }
@@ -529,6 +544,7 @@ impl Adapter {
             Self::MediatekWifi(device) => &device.location,
             Self::RealtekWifi(device) => &device.location,
             Self::Rtw89Wifi(device) => &device.location,
+            Self::BroadcomWifi(device) => &device.location,
         }
     }
 }
@@ -548,6 +564,7 @@ impl Link for Adapter {
             Self::UsbVendor(device) => device.diagnostic(),
             Self::UsbIphone(device) => device.diagnostic(),
             Self::Rtw89Wifi(device) => device.diagnostic(),
+            Self::BroadcomWifi(device) => device.diagnostic(),
             _ => None,
         }
     }
@@ -582,6 +599,7 @@ impl Link for Adapter {
             Self::MediatekWifi(device) => device.slowest_step(),
             Self::RealtekWifi(device) => device.slowest_step(),
             Self::Rtw89Wifi(device) => device.slowest_step(),
+            Self::BroadcomWifi(device) => device.slowest_step(),
             _ => None,
         }
     }
@@ -605,6 +623,7 @@ impl Link for Adapter {
             Self::MediatekWifi(device) => device.mac(),
             Self::RealtekWifi(device) => device.mac(),
             Self::Rtw89Wifi(device) => device.mac(),
+            Self::BroadcomWifi(device) => device.mac(),
         }
     }
     fn carrier(&mut self) -> bool {
@@ -627,6 +646,7 @@ impl Link for Adapter {
             Self::MediatekWifi(device) => device.carrier(),
             Self::RealtekWifi(device) => device.carrier(),
             Self::Rtw89Wifi(device) => device.carrier(),
+            Self::BroadcomWifi(device) => device.carrier(),
         }
     }
     fn carrier_wait_us(&self) -> u64 {
@@ -649,6 +669,7 @@ impl Link for Adapter {
             Self::MediatekWifi(device) => device.carrier_wait_us(),
             Self::RealtekWifi(device) => device.carrier_wait_us(),
             Self::Rtw89Wifi(device) => device.carrier_wait_us(),
+            Self::BroadcomWifi(device) => device.carrier_wait_us(),
         }
     }
     fn signals(&self) -> bool {
@@ -671,6 +692,7 @@ impl Link for Adapter {
             Self::MediatekWifi(device) => device.signals(),
             Self::RealtekWifi(device) => device.signals(),
             Self::Rtw89Wifi(device) => device.signals(),
+            Self::BroadcomWifi(device) => device.signals(),
         }
     }
     fn retarget(&mut self, message: crate::bus::irq::MsiMessage) -> bool {
@@ -686,6 +708,7 @@ impl Link for Adapter {
             Self::MediatekWifi(device) => device.due_us(),
             Self::RealtekWifi(device) => device.due_us(),
             Self::Rtw89Wifi(device) => device.due_us(),
+            Self::BroadcomWifi(device) => device.due_us(),
             _ => None,
         }
     }
@@ -695,6 +718,7 @@ impl Link for Adapter {
             Self::IntelWifi(device) => device.take_diagnostic(),
             Self::MediatekWifi(device) => device.take_diagnostic(),
             Self::RealtekWifi(device) => device.take_diagnostic(),
+            Self::BroadcomWifi(device) => device.take_diagnostic(),
             _ => None,
         }
     }
@@ -705,6 +729,7 @@ impl Link for Adapter {
             Self::MediatekWifi(device) => device.take_join(),
             Self::RealtekWifi(device) => device.take_join(),
             Self::Rtw89Wifi(device) => device.take_join(),
+            Self::BroadcomWifi(device) => device.take_join(),
             _ => None,
         }
     }
@@ -716,6 +741,7 @@ impl Link for Adapter {
             Self::MediatekWifi(device) => device.scan_generation(),
             Self::RealtekWifi(device) => device.scan_generation(),
             Self::Rtw89Wifi(device) => device.scan_generation(),
+            Self::BroadcomWifi(device) => device.scan_generation(),
             _ => 0,
         }
     }
@@ -726,6 +752,7 @@ impl Link for Adapter {
             Self::MediatekWifi(device) => device.scan_results(),
             Self::RealtekWifi(device) => device.scan_results(),
             Self::Rtw89Wifi(device) => device.scan_results(),
+            Self::BroadcomWifi(device) => device.scan_results(),
             _ => Vec::new(),
         }
     }
@@ -736,6 +763,7 @@ impl Link for Adapter {
             Self::MediatekWifi(device) => device.request_scan(),
             Self::RealtekWifi(device) => device.request_scan(),
             Self::Rtw89Wifi(device) => device.request_scan(),
+            Self::BroadcomWifi(device) => device.request_scan(),
             _ => false,
         }
     }
@@ -746,6 +774,7 @@ impl Link for Adapter {
             Self::MediatekWifi(device) => device.hold_joins(hold),
             Self::RealtekWifi(device) => device.hold_joins(hold),
             Self::Rtw89Wifi(device) => device.hold_joins(hold),
+            Self::BroadcomWifi(device) => device.hold_joins(hold),
             _ => {}
         }
     }
@@ -756,6 +785,7 @@ impl Link for Adapter {
             Self::MediatekWifi(device) => device.join_network(ssid, secret),
             Self::RealtekWifi(device) => device.join_network(ssid, secret),
             Self::Rtw89Wifi(device) => device.join_network(ssid, secret),
+            Self::BroadcomWifi(device) => device.join_network(ssid, secret),
             _ => false,
         }
     }
@@ -766,6 +796,7 @@ impl Link for Adapter {
             Self::MediatekWifi(device) => device.association(),
             Self::RealtekWifi(device) => device.association(),
             Self::Rtw89Wifi(device) => device.association(),
+            Self::BroadcomWifi(device) => device.association(),
             _ => None,
         }
     }
@@ -789,6 +820,7 @@ impl Link for Adapter {
             Self::MediatekWifi(device) => device.transmit(frame),
             Self::RealtekWifi(device) => device.transmit(frame),
             Self::Rtw89Wifi(device) => device.transmit(frame),
+            Self::BroadcomWifi(device) => device.transmit(frame),
         }
     }
     fn receive(&mut self) -> Result<Option<Vec<u8>>, LinkError> {
@@ -811,6 +843,7 @@ impl Link for Adapter {
             Self::MediatekWifi(device) => device.receive(),
             Self::RealtekWifi(device) => device.receive(),
             Self::Rtw89Wifi(device) => device.receive(),
+            Self::BroadcomWifi(device) => device.receive(),
         }
     }
     fn receive_reusing(&mut self, frame: &mut Vec<u8>) -> Result<bool, LinkError> {
@@ -833,6 +866,7 @@ impl Link for Adapter {
             Self::MediatekWifi(device) => device.receive_reusing(frame),
             Self::RealtekWifi(device) => device.receive_reusing(frame),
             Self::Rtw89Wifi(device) => device.receive_reusing(frame),
+            Self::BroadcomWifi(device) => device.receive_reusing(frame),
         }
     }
 }
@@ -1619,6 +1653,7 @@ impl Devices {
             | Error::Rtw89Station(_)
             | Error::Rtw89BusMaster(_)
             | Error::Rtl8852be(_)
+            | Error::BroadcomWifi(_)
             | Error::WifiClaim(..)
             | Error::WifiBusMaster(..) => "Wi-Fi",
             Error::IntelBluetooth(_) | Error::Bcm4377(_) => "Bluetooth",
@@ -1845,6 +1880,7 @@ fn plain(error: &Error) -> impl fmt::Display + '_ {
                 Error::Rtw89Station(error) => error.fmt(f),
                 Error::Rtw89BusMaster(error) => write!(f, "{RTW89_BUS_MASTER}: {error}"),
                 Error::Rtl8852be(error) => rtl8852be_words(error, f),
+                Error::BroadcomWifi(error) => error.fmt(f),
                 error => error.fmt(f),
             }
         }
@@ -3472,6 +3508,45 @@ unsafe fn attach_native(
             match unsafe { rtw89_wifi(services, address, wifi, &devices.regulatory) } {
                 Ok(up) => rtw89_started(devices, address, up, variant),
                 Err(down) => rtw89_failed_as(devices, address, down, variant),
+            }
+            return;
+        }
+        native::Kind::BroadcomWifi => {
+            let Some(wifi) = inputs.wifi else {
+                devices
+                    .unsupported
+                    .push((address, function.class, NO_WIFI_NETWORK));
+                return;
+            };
+            let entropy = match services.entropy() {
+                Ok(entropy) => entropy,
+                Err(error) => {
+                    devices.failures.push((address, Error::Native(error)));
+                    return;
+                }
+            };
+            let station = native::broadcom_wifi::Inputs {
+                firmware: wifi.firmware,
+                pages: services.pages(),
+                clock: wifi.clock,
+                network: wifi.network.clone(),
+                entropy,
+            };
+            // SAFETY: as for tg3 below.
+            match unsafe { native::broadcom_wifi::attach(services, address, station) } {
+                Ok(up) => {
+                    wifi_quiesced(devices, address, up.quiesced);
+                    let report = stela_contracts::masked::mask_line(&up.report).into_owned();
+                    devices.warnings.push((address, Warning::Text(report)));
+                    devices
+                        .nics
+                        .push(Adapter::BroadcomWifi(Box::new(up.station)));
+                    devices.owners.push(up.kept);
+                }
+                Err((error, kept)) => {
+                    devices.failures.push((address, error));
+                    devices.owners.extend(kept);
+                }
             }
             return;
         }

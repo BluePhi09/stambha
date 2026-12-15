@@ -43,6 +43,7 @@ use crate::{
 use alloc::{boxed::Box, rc::Rc, string::String, sync::Arc, vec::Vec};
 use core::{any::Any, cell::RefCell};
 
+pub mod broadcom_wifi;
 pub mod hda;
 pub mod usb4;
 pub mod wifi_claim;
@@ -134,6 +135,9 @@ pub(super) enum Kind {
     /// An RTL8852CE, or an RTL8852BE (experimental), attached as a station
     /// kept connected to the `--wifi` network.
     Rtw89Wifi,
+    /// A Broadcom BCM4350 (14e4:43a3), experimental: a FullMAC station kept
+    /// connected to the `--wifi` network ([`broadcom_wifi`]).
+    BroadcomWifi,
     /// An Intel PCIe Bluetooth function, as `btintel_pcie_table` lists them.
     IntelBluetooth,
     /// A Broadcom PCIe Bluetooth function, as `bcm4377_devid_table` lists
@@ -182,6 +186,10 @@ impl Kind {
             Some(Self::RealtekWifi)
         } else if super::rtl8852ce(function) || super::rtl8852be(function) {
             Some(Self::Rtw89Wifi)
+        } else if function.class[..2] == [2, 0x80]
+            && crate::net::wifi::broadcom::Chip::of_pci(function.vendor, function.device).is_some()
+        {
+            Some(Self::BroadcomWifi)
         } else if function.vendor == 0x8086 && intel_pcie::DEVICE_IDS.contains(&function.device) {
             Some(Self::IntelBluetooth)
         } else if function.vendor == 0x14e4
@@ -216,6 +224,7 @@ impl Kind {
             Self::MediatekWifi => "MT7921/MT7922/MT7925 Wi-Fi (with --wifi)",
             Self::RealtekWifi => "rtw88 RTL8822CE/RTL8821CE Wi-Fi (with --wifi)",
             Self::Rtw89Wifi => "rtw89 Wi-Fi (with --wifi)",
+            Self::BroadcomWifi => "Broadcom BCM4350 Wi-Fi, experimental (with --wifi)",
             Self::IntelBluetooth => "Intel PCIe Bluetooth",
             Self::Bcm4377 => "bcm4377 Bluetooth",
             Self::Hda => "HD Audio",
@@ -4144,6 +4153,35 @@ mod tests {
                 "{vendor:04x}:{device:04x}"
             );
         }
+    }
+
+    /// The BCM4350 (DW1820A) starts with `--wifi`, experimental; the other
+    /// Broadcom FullMAC chips stay unsupported.
+    #[test]
+    fn the_bcm4350_routes_to_its_fullmac_station() {
+        let identity = |device| crate::bus::pci::Identity {
+            address: address(),
+            vendor: 0x14e4,
+            device,
+            class: [2, 0x80, 0],
+        };
+        let bcm4350 = identity(0x43a3);
+        assert_eq!(Kind::of_identity(&bcm4350), Some(Kind::BroadcomWifi));
+        assert!(super::super::wifi_starts(&bcm4350));
+        assert_eq!(
+            super::super::plan(&bcm4350, &[]),
+            "Broadcom BCM4350 Wi-Fi, experimental (with --wifi)"
+        );
+        // BCM4356 and BCM43602.
+        for device in [0x43ec, 0x43ba] {
+            let other = identity(device);
+            assert_eq!(Kind::of_identity(&other), None);
+            assert!(!super::super::wifi_starts(&other));
+            assert!(
+                super::super::plan(&other, &[]).starts_with("unsupported: Broadcom FullMAC chip")
+            );
+        }
+        assert_eq!(wifi_claim::Chip::Bcm4350.name(), "BCM4350");
     }
 
     /// A MediaTek card's plan names it as it is sold: RZ616 is an MT7922.

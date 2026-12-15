@@ -62,6 +62,8 @@ pub enum Chip {
     Rtl8822c,
     /// A Realtek RTL8821CE (`realtek::chip::RTL8821C`).
     Rtl8821c,
+    /// A Broadcom BCM4350 (`broadcom::Chip::Bcm4350`), experimental.
+    Bcm4350,
 }
 
 impl Chip {
@@ -88,6 +90,7 @@ impl Chip {
             Self::Mt7925 => "MT7925",
             Self::Rtl8822c => "RTL8822CE",
             Self::Rtl8821c => "RTL8821CE",
+            Self::Bcm4350 => "BCM4350",
         }
     }
 }

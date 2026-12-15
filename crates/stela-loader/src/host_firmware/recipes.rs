@@ -994,8 +994,9 @@ const REALTEK_WIFI_LICENSE: Artifact = Artifact {
 };
 
 /// The BCM4350's two brcmfmac images, one per chip revision range
-/// (`stela_drivers::net::wifi::broadcom::Chip::firmware`). Experimental: no
-/// driver here loads them yet.
+/// (`stela_drivers::net::wifi::broadcom::Chip::firmware`). Experimental: the
+/// BCM4350 FullMAC station (`stela_drivers::probe::native::broadcom_wifi`)
+/// loads the one its chip revision names.
 pub const BROADCOM_WIFI: &[Recipe] = &[
     wifi(
         "brcm/brcmfmac4350c2-pcie.bin",
