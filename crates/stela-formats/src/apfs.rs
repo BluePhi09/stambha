@@ -22,6 +22,7 @@ pub mod btree;
 pub mod container;
 pub mod decmpfs;
 pub mod kept;
+pub mod space;
 pub mod object;
 pub mod volume;
 
