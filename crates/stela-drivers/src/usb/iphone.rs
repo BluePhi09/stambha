@@ -210,6 +210,8 @@ pub struct UsbIphone {
     /// Transfers and frames dropped as damaged, as usbnet counts `rx_errors`.
     rx_dropped: u64,
     pub location: String,
+    /// The phone's maker and name, for the boot log's tethering line.
+    pub tethering: String,
 }
 
 fn link_error(error: BlockError) -> LinkError {
@@ -370,6 +372,7 @@ impl UsbIphone {
             carrier_errors: 0,
             rx_dropped: 0,
             location: format!("{} ({})", device.location, device.name()),
+            tethering: device.maker_and_name(),
         })
     }
 

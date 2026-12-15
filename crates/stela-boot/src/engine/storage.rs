@@ -2242,6 +2242,15 @@ pub unsafe fn open(
     // the data path. Only the iPhone is asked, so no other adapter's report
     // gains a state line.
     for device in &mut links.devices {
+        // Each phone sharing its connection over USB is named, so a boot
+        // log shows the phone was found and used like a USB Ethernet port.
+        if let Some(phone) = device.tethering() {
+            output::arguments(format_args!(
+                "USB tethering: {phone} ({}, {})\n",
+                device.driver(),
+                device.location()
+            ));
+        }
         let stela_drivers::probe::Adapter::UsbIphone(phone) = device else {
             continue;
         };

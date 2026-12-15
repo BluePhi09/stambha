@@ -463,6 +463,16 @@ impl Adapter {
         self.adopts_station() && !matches!(self, Self::Pch(_))
     }
 
+    /// A phone's USB tethering link, by the phone's maker and name: an
+    /// Android phone's RNDIS link or an iPhone's.
+    pub fn tethering(&self) -> Option<&str> {
+        match self {
+            Self::Usb(device) => device.tethering.as_deref(),
+            Self::UsbIphone(device) => Some(&device.tethering),
+            _ => None,
+        }
+    }
+
     /// Whether the adapter is a Wi-Fi radio rather than a wired port.
     pub fn wireless(&self) -> bool {
         match self {
