@@ -86,6 +86,36 @@ fn a_laptop_takes_its_features_unless_laptop_off_and_the_option_round_trips() {
 }
 
 #[test]
+fn intel_gpu_driver_takes_auto_i915_or_xe_and_the_option_round_trips() {
+    use crate::intel_driver::Choice;
+    let plain = System::parse("--system").unwrap();
+    assert_eq!(plain.intel_gpu_driver, None);
+    assert_eq!(plain.intel_gpu_driver(), Choice::Auto);
+    assert_eq!(plain.to_string(), "--system");
+    for (text, choice) in [
+        ("--system --intel-gpu-driver auto", Choice::Auto),
+        ("--system --intel-gpu-driver i915", Choice::I915),
+        ("--system --intel-gpu-driver xe", Choice::Xe),
+        ("--system --i915-guc off --intel-gpu-driver xe", Choice::Xe),
+    ] {
+        let options = System::parse(text).unwrap();
+        assert_eq!(options.intel_gpu_driver(), choice);
+        assert_eq!(options.to_string(), text);
+    }
+    for (text, error) in [
+        ("--system --intel-gpu-driver", Error::IntelGpuDriver),
+        ("--system --intel-gpu-driver XE", Error::IntelGpuDriver),
+        ("--system --intel-gpu-driver nouveau", Error::IntelGpuDriver),
+        (
+            "--system --intel-gpu-driver xe --intel-gpu-driver i915",
+            Error::DuplicateIntelGpuDriver,
+        ),
+    ] {
+        assert_eq!(System::parse(text).err(), Some(error), "{text}");
+    }
+}
+
+#[test]
 fn i915_guc_takes_auto_off_or_on_and_the_option_round_trips() {
     use crate::intel_guc::Setting;
     let plain = System::parse("--system").unwrap();
