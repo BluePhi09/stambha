@@ -36,8 +36,9 @@
 use super::assoc::{AddrCam, CamKeys, RaInfo};
 use super::chan::HwBand;
 use super::elements::RfPath;
-use super::fwdl::{RX_TYPE_H2C, descriptor};
+use super::fwdl::{RX_TYPE_H2C, descriptor_for};
 use super::io::AxError;
+use super::variant::Variant;
 use alloc::vec::Vec;
 
 /// `H2C_HDR_*` (`fw.h:4673-4683`).
@@ -206,18 +207,28 @@ impl ScanChannel {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct H2c {
     seq: u8,
+    /// Whose FWCMD descriptor the packets carry.
+    variant: Variant,
 }
 
 impl H2c {
     /// The state after a download: the next H2C carries seq 0.
     pub fn after_download() -> Self {
-        Self { seq: 0 }
+        Self::after_download_variant(Variant::Rtl8852C)
+    }
+
+    /// [`H2c::after_download`] for `variant`'s FWCMD descriptor.
+    pub fn after_download_variant(variant: Variant) -> Self {
+        Self { seq: 0, variant }
     }
 
     /// The state whose next H2C carries `seq`.
     #[cfg(test)]
     pub fn at(seq: u8) -> Self {
-        Self { seq }
+        Self {
+            seq,
+            variant: Variant::Rtl8852C,
+        }
     }
 
     /// One CH12 packet with DONE_ACK as `dack` asks and no REC_ACK beyond
@@ -257,7 +268,11 @@ impl H2c {
             | if rack { H2C_HDR_REC_ACK } else { 0 }
             | if dack { H2C_HDR_DONE_ACK } else { 0 };
         let mut p = Vec::with_capacity(16 + H2C_HEADER_LEN + payload.len());
-        p.extend_from_slice(&descriptor(H2C_HEADER_LEN + payload.len(), RX_TYPE_H2C));
+        p.extend_from_slice(&descriptor_for(
+            self.variant,
+            H2C_HEADER_LEN + payload.len(),
+            RX_TYPE_H2C,
+        ));
         p.extend_from_slice(&hdr0.to_le_bytes());
         p.extend_from_slice(&hdr1.to_le_bytes());
         p.extend_from_slice(payload);
