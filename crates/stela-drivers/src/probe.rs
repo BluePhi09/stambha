@@ -885,7 +885,10 @@ pub fn plan(
         None => false,
     };
     if let Some(kind) = native::Kind::of_identity(function) {
-        return Cow::Borrowed(kind.driver());
+        return Cow::Borrowed(match kind {
+            native::Kind::MediatekWifi => native::mediatek_wifi_driver(function),
+            kind => kind.driver(),
+        });
     }
     let driver = if virtio::matches_identity(function) {
         "virtio-blk"

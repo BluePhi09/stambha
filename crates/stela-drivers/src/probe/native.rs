@@ -222,6 +222,25 @@ impl Kind {
     }
 }
 
+/// The boot log's name of a MediaTek Wi-Fi function
+/// ([`Kind::MediatekWifi`]) by its PCI ID, so a card reads as what it is
+/// sold as: AMD's RZ608, RZ616 and RZ717 modules with the chip each is
+/// (`mt7921_pci_device_table`, `mt7925_pci_device_table`), and the chip
+/// alone otherwise. The MT7920 is experimental: no such card has run here.
+pub(super) fn mediatek_wifi_driver(function: &crate::bus::pci::Identity) -> &'static str {
+    match (function.vendor, function.device) {
+        (0x14c3, 0x0608) => "RZ608 (MT7921) Wi-Fi (with --wifi)",
+        (0x14c3, 0x0616) => "RZ616 (MT7922) Wi-Fi (with --wifi)",
+        (0x14c3, 0x0717) => "RZ717 (MT7925) Wi-Fi (with --wifi)",
+        (0x14c3, 0x7902) => "MT7902 Wi-Fi (with --wifi)",
+        (0x14c3, 0x7920) => "MT7920 Wi-Fi, experimental (with --wifi)",
+        (0x14c3, 0x7961) => "MT7921 Wi-Fi (with --wifi)",
+        (0x14c3 | 0x0b48, 0x7922) => "MT7922 Wi-Fi (with --wifi)",
+        (0x14c3, 0x7925) => "MT7925 Wi-Fi (with --wifi)",
+        _ => Kind::MediatekWifi.driver(),
+    }
+}
+
 /// A PCI bridge the scan passed.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Bridge {
@@ -3784,6 +3803,29 @@ mod tests {
                 !super::super::wifi_starts(&identity(vendor, device, class)),
                 "{vendor:04x}:{device:04x}"
             );
+        }
+    }
+
+    /// A MediaTek card's plan names it as it is sold: RZ616 is an MT7922.
+    #[test]
+    fn mediatek_wifi_reads_as_its_card() {
+        let identity = |vendor, device, class| crate::bus::pci::Identity {
+            address: address(),
+            vendor,
+            device,
+            class,
+        };
+        for (vendor, device, name) in [
+            (0x14c3, 0x0616, "RZ616 (MT7922) Wi-Fi (with --wifi)"),
+            (0x14c3, 0x0608, "RZ608 (MT7921) Wi-Fi (with --wifi)"),
+            (0x14c3, 0x0717, "RZ717 (MT7925) Wi-Fi (with --wifi)"),
+            (0x14c3, 0x7922, "MT7922 Wi-Fi (with --wifi)"),
+            (0x0b48, 0x7922, "MT7922 Wi-Fi (with --wifi)"),
+            (0x14c3, 0x7920, "MT7920 Wi-Fi, experimental (with --wifi)"),
+        ] {
+            let function = identity(vendor, device, [2, 0x80, 0]);
+            assert_eq!(Kind::of_identity(&function), Some(Kind::MediatekWifi));
+            assert_eq!(super::super::plan(&function, &[]), name);
         }
     }
 
