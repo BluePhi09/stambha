@@ -47,10 +47,11 @@ use super::command::{self, CommandError, H2cAck};
 use super::efuse::{self, PhyEfuse, RxGain, SecureBoot};
 use super::elements::{self, PhyTables, RfPath};
 use super::h2c::H2c;
+use super::h2creg::H2cReg;
 use super::io::{AxError, AxIo};
 use super::live::{self, StartError};
 use super::pci::Rings;
-use super::phy::{self, PhyReport, RfkReport};
+use super::phy::{self, Calibrate8852b, CalibrateChip, PhyReport, RfkReport};
 use super::radio::RfAt;
 use super::regd::{self, Regds};
 use super::rf::{RFREG_MASK, read_rf};
@@ -781,6 +782,9 @@ struct Started {
     efuse: PhyEfuse,
     /// The efuse RX gain offsets of the logical map (spec S5).
     rx_gain: RxGain,
+    /// The RTL8852BE's phycap gain compensation when `comp_valid`; `None`
+    /// on the RTL8852CE, whose `rtw89_phy_dm_init` does not read it.
+    gain_comp: Option<[[i8; 5]; 2]>,
     /// The file's TX power tables for the efuse RFE type.
     tables: TxPowerTables,
     /// Their regulatory index, and the alpha2 it was found by.
@@ -829,18 +833,23 @@ unsafe fn init_mac<I: AxIo + ?Sized>(
     // the efuse map does (core.c:7297-7299): its own DDV dump of physical
     // 0x590..0x5F0, then rtw8852c_read_phycap's trims; rtw8852c_read_efuse's
     // RFE type and crystal cap come from the logical map.
-    let (phy_efuse, power_k_valid) = match variant {
+    let (phy_efuse, power_k_valid, gain_comp) = match variant {
         Variant::Rtl8852C => {
             let window = efuse::phycap(io).map_err(at("phycap"))?;
             (
                 efuse::phy_efuse(&logical, &window).map_err(at("efuse"))?,
                 false,
+                None,
             )
         }
         Variant::Rtl8852B => {
             let window = efuse::phycap_8852b(io).map_err(at("phycap"))?;
             let e = efuse::phy_efuse_8852b(&logical, &window).map_err(at("efuse"))?;
-            (e.phy, e.power_k_valid)
+            (
+                e.phy,
+                e.power_k_valid,
+                e.gain_comp_valid.then_some(e.gain_comp),
+            )
         }
     };
     // rtw89_fw_recognize_elements (core.c:7413), which rtw89_chip_info_setup
@@ -884,6 +893,7 @@ unsafe fn init_mac<I: AxIo + ?Sized>(
             Variant::Rtl8852C => efuse::rx_gain(&logical),
             Variant::Rtl8852B => efuse::rx_gain_8852b(&logical),
         },
+        gain_comp,
         tables,
         regds,
     })
@@ -939,23 +949,22 @@ unsafe fn acknowledge<I: AxIo + ?Sized>(
         Ok(rf18) => rf18,
         Err(error) => return (Err(BringUpError::new("phy report", error)), true),
     };
-    if rings.variant() == Variant::Rtl8852B {
-        // The RTL8852BE's rtw89_phy_dm_init (its RCK, DACK and RX DCK) is
-        // the next layer of its port; until then its bring-up stops here,
-        // with the radio configured and the coex up, which the teardown
-        // undoes.
-        let failed = BringUpError {
-            rf18: Some(rf18),
-            ..BringUpError::new(
-                "rfk init",
-                AxError::Mac("the RTL8852BE calibration is not ported yet"),
-            )
-        };
-        return (Err(failed), true);
-    }
-    // rtw89_phy_dm_init (core.c:6697). A failure after the reads keeps
-    // them: a failed run is the one most likely to need them.
-    let (rfk, offset_base) = match phy::calibrate(io, tables, &started.efuse, started.cut) {
+    // rtw89_phy_dm_init (core.c:6697), each chip's own. A failure after the
+    // reads keeps them: a failed run is the one most likely to need them.
+    // The mailbox counters are zero after the download (fw.c:2023-2024).
+    // Only the RTL8852BE's RX DCK uses the mailbox so far; whatever uses it
+    // next (its channel set's scheduler pause) must carry them on from here.
+    let mut h2creg = H2cReg::after_download();
+    let chip = match rings.variant() {
+        Variant::Rtl8852C => CalibrateChip::Rtl8852C,
+        Variant::Rtl8852B => CalibrateChip::Rtl8852B(Calibrate8852b {
+            rx_gain: &started.rx_gain,
+            gain_comp: started.gain_comp,
+            h2creg: &mut h2creg,
+        }),
+    };
+    let calibrated = phy::calibrate_variant(io, tables, &started.efuse, started.cut, chip);
+    let (rfk, offset_base) = match calibrated {
         Ok(done) => done,
         Err(error) => {
             let failed = BringUpError {

@@ -663,3 +663,52 @@ fn real_8852b_fw_2_bb_init_runs_its_tables() {
         );
     }
 }
+
+#[test]
+fn rtl8852b_nctl_init_sets_iqk_dpk_bit_1_after_the_path_resets() {
+    let b = nctl_file(&[(0x8008, 0), (0x8000, 8), (0xFE, 0)]);
+    let t = phy_tables(&b, 0).unwrap();
+    let nctl = t.nctl.unwrap();
+    let (mut c, mut bm) = (RegisterModel::new(), RegisterModel::new());
+    for m in [&mut c, &mut bm] {
+        m.set32(0x10C60, 0x10);
+        m.on_read(0x18080, Box::new(|_| 4));
+    }
+    assert_eq!(init_rf_nctl(&mut c, &nctl, 1, 1), Ok(false));
+    assert_eq!(
+        init_rf_nctl_variant(&mut bm, Variant::Rtl8852B, &nctl, 1, 1),
+        Ok(false)
+    );
+    // The RTL8852C's trace with R_IOQ_IQK_DPK |= 0x2 after the P1 reset
+    // (phy.c:2050-2053).
+    let mut want = c.trace.clone();
+    let at = want
+        .iter()
+        .position(|op| *op == Op::W32(0x178AC, 0x0800_0000))
+        .unwrap();
+    want.splice(at + 1..at + 1, [Op::R32(0x10C60), Op::W32(0x10C60, 0x13)]);
+    assert_eq!(bm.trace, want);
+    // A timed-out poll is recorded the same way.
+    let mut m = RegisterModel::new();
+    m.on_read(0x18080, Box::new(|_| 0));
+    assert_eq!(
+        init_rf_nctl_variant(&mut m, Variant::Rtl8852B, &nctl, 1, 1),
+        Ok(true)
+    );
+}
+
+#[test]
+fn rtl8852c_nctl_init_is_unchanged_through_the_switch() {
+    for answer in [4, 0] {
+        let b = nctl_file(&[(0x8008, 0), (0x8000, 8)]);
+        let t = phy_tables(&b, 0).unwrap();
+        let nctl = t.nctl.unwrap();
+        let (mut a, mut b) = (RegisterModel::new(), RegisterModel::new());
+        a.on_read(0x18080, Box::new(move |_| answer));
+        b.on_read(0x18080, Box::new(move |_| answer));
+        let ra = init_rf_nctl(&mut a, &nctl, 1, 1);
+        let rb = init_rf_nctl_variant(&mut b, Variant::Rtl8852C, &nctl, 1, 1);
+        assert_eq!(ra, rb);
+        assert_eq!(a.trace, b.trace);
+    }
+}

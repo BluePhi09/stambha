@@ -487,8 +487,9 @@ pub unsafe fn start<I: AxIo>(
     }
 }
 
-/// [`start`] for `variant`'s chip. The RTL8852BE's bring-up stops after
-/// its firmware answers until its radio steps are ported.
+/// [`start`] for `variant`'s chip. The RTL8852BE's start stops after its
+/// `rtw89_phy_dm_init`, at `"set channel"`, until its `rtw89_leave_ips` is
+/// ported, and is shut down there as a later failure is.
 ///
 /// # Safety
 /// [`start`]'s contract.
@@ -555,6 +556,13 @@ pub unsafe fn start_variant<I: AxIo>(
         regds: regds.0,
     };
     let left = match Chan::new20(BOOT_CHANNEL.band, BOOT_CHANNEL.channel) {
+        // The RTL8852BE's rtw89_leave_ips (its core start tail and channel
+        // set) is the next layer of its port; until then its start stops
+        // here, calibrated, and is shut down as any later failure is.
+        Ok(_) if rings.variant() == Variant::Rtl8852B => Err(ScanError {
+            step: "set channel",
+            error: AxError::Mac("the RTL8852BE channel set is not ported yet"),
+        }),
         Ok(chan) => {
             let mut session = Session::new(&mut rings, &mut h2c, BOOT_CHANNEL);
             // SAFETY: the caller's contract is `leave_ips`'s: `power_up`

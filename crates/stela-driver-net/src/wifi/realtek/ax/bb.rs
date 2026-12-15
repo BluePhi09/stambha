@@ -581,5 +581,45 @@ pub fn init_rf_nctl<I: AxIo + ?Sized>(
     Ok(timed_out)
 }
 
+/// [`init_rf_nctl`] for `variant`: `rtw89_phy_preinit_rf_nctl_ax` sets
+/// `R_IOQ_IQK_DPK` b1 once more on an RTL8852B, after the path resets
+/// (phy.c:2052-2053), and its `nctl_post_table` is NULL too
+/// (rtw8852b.c:979), so nothing else differs.
+pub fn init_rf_nctl_variant<I: AxIo + ?Sized>(
+    io: &mut I,
+    variant: Variant,
+    nctl: &Reg2<'_>,
+    rfe: u8,
+    cv: u8,
+) -> Result<bool, AxError> {
+    if variant == Variant::Rtl8852C {
+        return init_rf_nctl(io, nctl, rfe, cv);
+    }
+    set32(io, R_IOQ_IQK_DPK, 0x3)?;
+    set32(io, R_GNT_BT_WGT_EN, 0x1)?;
+    set32(io, R_P0_PATH_RST, 0x800_0000)?;
+    set32(io, R_P1_PATH_RST, 0x800_0000)?;
+    set32(io, R_IOQ_IQK_DPK, 0x2)?;
+    write32(io, R_NCTL_CFG, 0x8)?;
+    let timed_out = match io::poll_sample(
+        io,
+        10,
+        1000,
+        |io| {
+            write32(io, R_NCTL_POLL, 4)?;
+            io.delay_us(1);
+            read32(io, R_NCTL_POLL)
+        },
+        |v| v == 4,
+    )? {
+        io::Polled::Met(_) => false,
+        io::Polled::Expired(_) => true,
+    };
+    phy_table::apply(nctl, RF_NCTL, rfe, cv, &mut |addr, data| {
+        config_bb_reg(io, addr, data)
+    })?;
+    Ok(timed_out)
+}
+
 #[cfg(test)]
 mod tests;
