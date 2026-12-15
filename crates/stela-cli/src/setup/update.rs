@@ -647,7 +647,17 @@ pub(super) fn update_os(
                 super::create::InstallOptions {
                     build: &build,
                     ipsw: &obtained.path,
-                    bundles: &restore_bundles(&record.install_machines()),
+                    // The update restore too, for "Update macOS, keep my
+                    // files".
+                    bundles: &restore_bundles(&record.install_machines())
+                        .into_iter()
+                        .chain(
+                            record
+                                .install_machines()
+                                .into_iter()
+                                .map(|ecid| (super::bundle::Kind::Update, ecid)),
+                        )
+                        .collect::<Vec<_>>(),
                     additional_bytes: 0,
                 },
             )?;
@@ -686,9 +696,31 @@ pub(super) fn update_os(
     write_record(&record.esp.clone(), &record)?;
     prune(&mut record)?;
     write_record(&record.esp.clone(), &record)?;
-    text.push_str(
-        "Done. An installed macOS keeps updating itself. To install this build on a new or \
-         erased disk, boot the stick and choose Install macOS, which erases that disk.\n",
-    );
+    // The undo journal's files, for "Update macOS, keep my files".
+    let volume = record.volume.clone();
+    let made = super::journal::make(&volume, super::journal::WANTED_BYTES)
+        .or_else(|_| super::journal::make(&volume, super::journal::LEAST_BYTES));
+    match made {
+        Ok(_) => {
+            publish(&mut record)?;
+            write_record(&record.esp.clone(), &record)?;
+            writeln!(
+                text,
+                "Done. To update the installed macOS and keep your files, boot the stick and \
+                 choose \"{}\". It keeps {} GB on the stick to undo the update if anything \
+                 goes wrong, so keep the stick in until the new macOS has started and shut \
+                 down once. To install on an erased disk instead, choose Install macOS.",
+                super::UPDATE_CHOICE,
+                super::journal::bytes(&volume) >> 30
+            )?;
+        }
+        Err(error) => writeln!(
+            text,
+            "Done, but the stick has no room for the files that make an update undoable \
+             ({error:#}), so it cannot update the installed macOS and keep its files. Free \
+             {} GB on it and run this again, or choose Install macOS, which erases the disk.",
+            super::journal::LEAST_BYTES >> 30
+        )?,
+    }
     Ok(text)
 }

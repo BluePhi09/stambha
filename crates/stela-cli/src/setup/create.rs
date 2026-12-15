@@ -113,7 +113,7 @@ pub(super) fn plan_install(
     } = options;
     let host = environment.host;
     let mut restore = Vec::new();
-    for kind in bundle::RESTORE_KINDS {
+    for kind in bundle::ALL_KINDS {
         let ecids: Vec<Option<Ecid>> = bundles
             .iter()
             .filter(|(k, _)| *k == kind)

@@ -250,7 +250,27 @@ impl Record {
 
     /// The option line that boots `install`.
     pub(super) fn boot_line(&self, install: &machines::Install) -> Result<String> {
-        Ok(self.line(install.disk.options(install.ecid)?))
+        let mut system = install.disk.options(install.ecid)?;
+        system.undo_journal = self.journal_partition()?;
+        Ok(self.line(system))
+    }
+
+    /// The data partition that holds the undo journal's files, when there
+    /// are any (`setup::journal`): every boot settles the journal first.
+    pub(super) fn journal_partition(&self) -> Result<Option<stela_runtime::pc::gpt::Guid>> {
+        if !super::journal::present(&self.volume) {
+            return Ok(None);
+        }
+        let Some(medium) = self.active_medium() else {
+            return Ok(None);
+        };
+        Ok(Some(
+            medium
+                .partition_guid
+                .parse()
+                .map_err(anyhow::Error::msg)
+                .with_context(|| format!("data partition {}", medium.partition_guid))?,
+        ))
     }
 
     /// `stela.cfg`: the default install. Every setup this `stela` reads
@@ -321,6 +341,11 @@ impl Record {
         if self.restore_bundle(kind, install.ecid).is_none() {
             return Ok(None);
         }
+        // An update restore runs only under an undo journal.
+        let journal = self.journal_partition()?;
+        if kind == Kind::Update && journal.is_none() {
+            return Ok(None);
+        }
         let restore = bundle::firmware_path_of(bundle::Identity {
             kind,
             build: &self.build,
@@ -331,7 +356,11 @@ impl Record {
         medium.restore_from(&mut system)?;
         system.update_restore = kind == Kind::Update;
         system.verify_on_read = self.verify_on_read;
-        system.development_restore = kind == Kind::Restore;
+        // Setup installs as a development board, and an update keeps it.
+        system.development_restore = true;
+        if kind == Kind::Update {
+            system.undo_journal = journal;
+        }
         Ok(Some(self.line(system)))
     }
 
