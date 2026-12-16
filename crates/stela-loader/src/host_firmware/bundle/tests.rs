@@ -1,13 +1,15 @@
 use super::*;
 
-/// The bundle without the ports: 111 files, 189.8 MiB (upstream's 88 files
+/// The bundle without the ports: 123 files, 194.0 MiB (upstream's 88 files
 /// and 177.0 MiB, the fork's Realtek Bluetooth files, rtw88's RTL8821C
 /// firmware, Intel TLV AX211 ibt-0040-0041 firmware/DDC, and the Intel
 /// Bluetooth firmware of the Wireless-AC 9560 and the AX201, of Meteor
 /// Lake's AX211 and of Arrow Lake's Wi-Fi 7 radio, whose DDCs are the
 /// AX211's but the 9560's and Arrow Lake's, MT7902's two images and
-/// MT7920's two, and the BCM4350's two).
-const BASE: (usize, usize) = (111, 199_051_676);
+/// MT7920's two, the BCM4350's two, and the Bluetooth files of the AX210,
+/// the BE200, the 9260, the 8265 and the 8260 and of the RTL8761BU,
+/// RTL8822B and RTL8852BU).
+const BASE: (usize, usize) = (123, 203_441_339);
 /// What each port adds to the bundle, as files and bytes, and how many of
 /// its recipes hold another's bytes. amdgpu: 349 files, 60.6 MiB; `mec2`
 /// and `mec` of most families and a revision's files that did not change

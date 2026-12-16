@@ -638,6 +638,99 @@ pub const INTEL_RSA: &[Recipe] = &[
         license: &INTEL_TLV_LICENSE,
         consumer: Consumer::IntelRsa,
     },
+    // The Wireless-AC 9260's (8087:0025, variant 0x12), by its two hardware
+    // revisions, and the Wireless 8265's and 8260's (8087:0a2b, variants 12
+    // and 11), which btintel names by the device revision instead. The
+    // driver took these USB IDs and found no file, so it failed at each
+    // boot. The 9260's DDCs are the AX201's and the 9560's, byte for byte.
+    Recipe {
+        image: Artifact {
+            source: LINUX_FIRMWARE,
+            revision: WIFI_FIRMWARE_REVISION,
+            member: "intel/ibt-18-16-1.sfi",
+            length: 675500,
+            sha256: "a0604a0685a322e0ab2c3bd019bf862498c7b2b440ca6f515e0c8d7f849ac517",
+        },
+        license: &INTEL_TLV_LICENSE,
+        consumer: Consumer::IntelRsa,
+    },
+    Recipe {
+        image: Artifact {
+            source: LINUX_FIRMWARE,
+            revision: WIFI_FIRMWARE_REVISION,
+            member: "intel/ibt-18-16-1.ddc",
+            length: 9,
+            sha256: "fe272982577efdc289cfe3e8bedafca607c0b7d6c9df1aab1880e22ef930d077",
+        },
+        license: &INTEL_TLV_LICENSE,
+        consumer: Consumer::IntelRsa,
+    },
+    Recipe {
+        image: Artifact {
+            source: LINUX_FIRMWARE,
+            revision: WIFI_FIRMWARE_REVISION,
+            member: "intel/ibt-18-0-1.sfi",
+            length: 625216,
+            sha256: "43f033a45d3e594ca135eba95774d7e15ab7f5f868eecc20e14724cb9200a4cd",
+        },
+        license: &INTEL_TLV_LICENSE,
+        consumer: Consumer::IntelRsa,
+    },
+    Recipe {
+        image: Artifact {
+            source: LINUX_FIRMWARE,
+            revision: WIFI_FIRMWARE_REVISION,
+            member: "intel/ibt-18-0-1.ddc",
+            length: 14,
+            sha256: "a251dac7382530032a8e74460edc5e22212437f70c5f57be101fb19e637aa5a8",
+        },
+        license: &INTEL_TLV_LICENSE,
+        consumer: Consumer::IntelRsa,
+    },
+    Recipe {
+        image: Artifact {
+            source: LINUX_FIRMWARE,
+            revision: WIFI_FIRMWARE_REVISION,
+            member: "intel/ibt-12-16.sfi",
+            length: 584092,
+            sha256: "75b8b8cc10abd616a96066bce9ce62be80ebc293d6a4e9a0a11c3ecc5d3ca373",
+        },
+        license: &INTEL_TLV_LICENSE,
+        consumer: Consumer::IntelRsa,
+    },
+    Recipe {
+        image: Artifact {
+            source: LINUX_FIRMWARE,
+            revision: WIFI_FIRMWARE_REVISION,
+            member: "intel/ibt-12-16.ddc",
+            length: 14,
+            sha256: "3ca252ad20e8f76d6d906536bf9e5abe6654c657183584a48e90a0dcf40ac4d5",
+        },
+        license: &INTEL_TLV_LICENSE,
+        consumer: Consumer::IntelRsa,
+    },
+    Recipe {
+        image: Artifact {
+            source: LINUX_FIRMWARE,
+            revision: WIFI_FIRMWARE_REVISION,
+            member: "intel/ibt-11-5.sfi",
+            length: 586916,
+            sha256: "62e0ffb26d8f04adb5b9a2838ec7c60840bdabb38c024a98b905b991ed08e000",
+        },
+        license: &INTEL_TLV_LICENSE,
+        consumer: Consumer::IntelRsa,
+    },
+    Recipe {
+        image: Artifact {
+            source: LINUX_FIRMWARE,
+            revision: WIFI_FIRMWARE_REVISION,
+            member: "intel/ibt-11-5.ddc",
+            length: 18,
+            sha256: "9e57302abc15ac991b71350705c4b5060f69c7111813bc5034704f6edea30872",
+        },
+        license: &INTEL_TLV_LICENSE,
+        consumer: Consumer::IntelRsa,
+    },
 ];
 
 /// At [`WIFI_FIRMWARE_REVISION`], Intel's license file lives under `LICENSES/`
@@ -742,6 +835,53 @@ pub const INTEL_TLV: &[Recipe] = &[
             member: "intel/ibt-1040-0041.ddc",
             length: 9,
             sha256: "fe272982577efdc289cfe3e8bedafca607c0b7d6c9df1aab1880e22ef930d077",
+        },
+        license: &INTEL_TLV_LICENSE,
+        consumer: Consumer::IntelTlv,
+    },
+    // The discrete AX210's (8087:0032) and BE200's (8087:0036): the driver
+    // took both USB IDs and found no file. The DDCs are ibt-0040-0041's and
+    // ibt-0093-0291's, byte for byte.
+    Recipe {
+        image: Artifact {
+            source: LINUX_FIRMWARE,
+            revision: WIFI_FIRMWARE_REVISION,
+            member: "intel/ibt-0041-0041.sfi",
+            length: 713524,
+            sha256: "2e5f11ecc302e10dba51e9e07babef1b6d5c2a2359c695f1a23836552271d906",
+        },
+        license: &INTEL_TLV_LICENSE,
+        consumer: Consumer::IntelTlv,
+    },
+    Recipe {
+        image: Artifact {
+            source: LINUX_FIRMWARE,
+            revision: WIFI_FIRMWARE_REVISION,
+            member: "intel/ibt-0041-0041.ddc",
+            length: 9,
+            sha256: "fe272982577efdc289cfe3e8bedafca607c0b7d6c9df1aab1880e22ef930d077",
+        },
+        license: &INTEL_TLV_LICENSE,
+        consumer: Consumer::IntelTlv,
+    },
+    Recipe {
+        image: Artifact {
+            source: LINUX_FIRMWARE,
+            revision: WIFI_FIRMWARE_REVISION,
+            member: "intel/ibt-0291-0291.sfi",
+            length: 978976,
+            sha256: "ab04144f4b05dbd7baa2e3b0def81b87e27652accc35193582468f570f606018",
+        },
+        license: &INTEL_TLV_LICENSE,
+        consumer: Consumer::IntelTlv,
+    },
+    Recipe {
+        image: Artifact {
+            source: LINUX_FIRMWARE,
+            revision: WIFI_FIRMWARE_REVISION,
+            member: "intel/ibt-0291-0291.ddc",
+            length: 4,
+            sha256: "e0fb10fe29f60607d6507ced3f697492d9611f62c4765feaee59c4bd4101d3e7",
         },
         license: &INTEL_TLV_LICENSE,
         consumer: Consumer::IntelTlv,
@@ -1045,10 +1185,11 @@ pub const REALTEK_WIFI: &[Recipe] = &[
     ),
 ];
 
-/// The Realtek USB Bluetooth driver's RTL8852CU files at linux-firmware
-/// 59f9fc2, under the rtlwifi notice: btrtl's `rtl8852cu_fw_v2.bin` and
-/// `rtl8852cu_fw.bin` (btrtl.c:1196-1209, :1563-1565) and the 8761BU's empty
-/// config, which WHENCE links `rtl_bt/rtl8852cu_config.bin` to.
+/// The Realtek USB Bluetooth driver's files at linux-firmware 59f9fc2,
+/// under the rtlwifi notice: btrtl's `rtl8852cu_fw_v2.bin` and
+/// `rtl8852cu_fw.bin` (btrtl.c:1196-1209, :1563-1565), the 8761BU's empty
+/// config, which WHENCE links `rtl_bt/rtl8852cu_config.bin` and
+/// `rtl8852bu_config.bin` to, then the 8761BU's, 8822B's and 8852BU's own.
 pub const REALTEK_BLUETOOTH: &[Recipe] = &[
     wifi(
         "rtl_bt/rtl8852cu_fw_v2.bin",
@@ -1066,6 +1207,30 @@ pub const REALTEK_BLUETOOTH: &[Recipe] = &[
         "rtl_bt/rtl8761bu_config.bin",
         6,
         "6c28a3f07c6a30ed208c4b64862a23f02b7d93543ea980edd24df16bab45095f",
+        &REALTEK_WIFI_LICENSE,
+    ),
+    wifi(
+        "rtl_bt/rtl8761bu_fw.bin",
+        44484,
+        "1d7a9597349ad89344fa16c1913d3e39e9a12e966e417ca16871bc79bbe59edb",
+        &REALTEK_WIFI_LICENSE,
+    ),
+    wifi(
+        "rtl_bt/rtl8822b_fw.bin",
+        51176,
+        "eecef2c3b2ff03c3a41292a93a25eca6f4ec38eb4a7491a3651b530be89a04fc",
+        &REALTEK_WIFI_LICENSE,
+    ),
+    wifi(
+        "rtl_bt/rtl8822b_config.bin",
+        14,
+        "ea082136d5285655372e3805cd50d961bd7d42085c6fc1058a115a7e844df9c1",
+        &REALTEK_WIFI_LICENSE,
+    ),
+    wifi(
+        "rtl_bt/rtl8852bu_fw.bin",
+        129733,
+        "c2b0d34a4ff8a8ea136993f0dc4ba657522d84231b4094c2a53cda39afc91c57",
         &REALTEK_WIFI_LICENSE,
     ),
 ];
@@ -1778,12 +1943,12 @@ fn select_mediatek_bluetooth(request: &Request) -> Option<&'static Recipe> {
 
 /// The Realtek USB Bluetooth driver's request
 /// (`stela_drivers::usb::bluetooth::realtek::Identity`): its USB label, and
-/// a revision label whose stock-ROM readings name the chip. Only the
-/// RTL8852CU's (hci 0x0c/0x000c, lmp_subver 0x8852, key 0, any register
-/// subversion but 0x8822) are pinned:
-/// `_v2.bin` under the EPATCH v2 driver, `.bin` under the v1 driver, and
-/// under either its config, which binds the file WHENCE links it to. The
-/// driver selects the ROM's patch from the file itself.
+/// a revision label whose stock-ROM readings name the chip, as the driver
+/// requires them of each chip (btrtl's `ic_id_table`): HCI and LMP versions,
+/// key 0, and the files btrtl asks for, `_v2.bin` and the RTL8852BU's under
+/// the EPATCH v2 driver and every other under the v1 driver. A config the
+/// WHENCE links binds the file it is linked to. The driver selects the
+/// ROM's patch from the file itself.
 fn select_realtek_bluetooth(request: &Request) -> Option<&'static Recipe> {
     let usb: Vec<_> = request.target.hardware.split(':').collect();
     if usb.len() != 4 || usb[0] != "usb" || !usb[1..].iter().all(|f| hex_field(f, 4)) {
@@ -1798,35 +1963,44 @@ fn select_realtek_bluetooth(request: &Request) -> Option<&'static Recipe> {
     let [label, hci, lmp, manufacturer, register, rom, security] = fields[..] else {
         return None;
     };
-    let lmp = lmp
-        .strip_prefix("lmp-")
-        .and_then(|lmp| lmp.strip_suffix("-8852"))
-        .filter(|version| hex_field(version, 2));
+    let (version, chip) = lmp.strip_prefix("lmp-")?.split_once('-')?;
     let rom = rom.strip_prefix("rom-").filter(|rom| hex_field(rom, 2));
     let key = security
         .strip_prefix("security-00-")
         .filter(|second| hex_field(second, 2));
     // btrtl acts on the RTL_CHIP_SUBVER register only when it reads 0x8822
-    // (btrtl.c:1089-1108), when a revision follows it; Read Local Version
-    // names the chip. An RTL8852CE combo reads 0xbeef there.
-    let register = register
-        .strip_prefix("register-")
-        .and_then(|register| register.strip_suffix("-none"))
-        .filter(|subversion| hex_field(subversion, 4) && *subversion != "8822");
+    // (btrtl.c:1089-1108), when a revision follows it and 0x000e is an
+    // 8822E; otherwise Read Local Version names the chip. An RTL8852CE
+    // combo reads 0xbeef there.
+    let (subversion, chip_revision) = register.strip_prefix("register-")?.split_once('-')?;
+    let register = hex_field(subversion, 4)
+        && if subversion == "8822" {
+            hex_field(chip_revision, 4) && chip_revision != "000e"
+        } else {
+            chip_revision == "none"
+        };
     if label != container
-        || hci != "hci-0c-000c"
         || manufacturer != "manufacturer-005d"
-        || register.is_none()
-        || lmp.is_none()
+        || !register
+        || !hex_field(version, 2)
         || rom.is_none()
         || key.is_none()
     {
         return None;
     }
-    let member = match (request.name.as_str(), container) {
-        ("rtl_bt/rtl8852cu_fw_v2.bin", "epatch-v2") => "rtl_bt/rtl8852cu_fw_v2.bin",
-        ("rtl_bt/rtl8852cu_fw.bin", "epatch-v1") => "rtl_bt/rtl8852cu_fw.bin",
-        ("rtl_bt/rtl8852cu_config.bin", _) => "rtl_bt/rtl8761bu_config.bin",
+    let name = request.name.strip_prefix("rtl_bt/")?;
+    let member = match (hci, chip, container, name) {
+        ("hci-0c-000c", "8852", "epatch-v2", "rtl8852cu_fw_v2.bin") => "rtl_bt/rtl8852cu_fw_v2.bin",
+        ("hci-0c-000c", "8852", "epatch-v1", "rtl8852cu_fw.bin") => "rtl_bt/rtl8852cu_fw.bin",
+        ("hci-0b-000b", "8852", "epatch-v2", "rtl8852bu_fw.bin") => "rtl_bt/rtl8852bu_fw.bin",
+        ("hci-0a-000b", "8761", "epatch-v1", "rtl8761bu_fw.bin") => "rtl_bt/rtl8761bu_fw.bin",
+        ("hci-07-000b", "8822", "epatch-v1", "rtl8822b_fw.bin") => "rtl_bt/rtl8822b_fw.bin",
+        ("hci-07-000b", "8822", "epatch-v1", "rtl8822b_config.bin") => "rtl_bt/rtl8822b_config.bin",
+        ("hci-0c-000c", "8852", _, "rtl8852cu_config.bin")
+        | ("hci-0b-000b", "8852", "epatch-v2", "rtl8852bu_config.bin")
+        | ("hci-0a-000b", "8761", "epatch-v1", "rtl8761bu_config.bin") => {
+            "rtl_bt/rtl8761bu_config.bin"
+        }
         _ => return None,
     };
     REALTEK_BLUETOOTH
@@ -1992,7 +2166,8 @@ fn select_intel_rsa(request: &Request) -> Option<&'static Recipe> {
     }
     // The boot loader's variant, hardware revision and firmware revision
     // name the file, as btintel names it for variants 0x11-0x14
-    // (`ibt-<variant>-<hardware>-<firmware>`, decimal); only a pinned
+    // (`ibt-<variant>-<hardware>-<firmware>`, decimal), and the device
+    // revision for 0x0b and 0x0c (`ibt-<variant>-<device>`); only a pinned
     // file answers. Keep every other exact boot-loader field verbatim in
     // the manifest.
     let fields: Vec<_> = request.target.revision.split(':').collect();
@@ -2004,12 +2179,21 @@ fn select_intel_rsa(request: &Request) -> Option<&'static Recipe> {
             .then(|| u8::from_str_radix(field, 16).ok())
             .flatten()
     });
-    let (Some(variant @ 0x11..=0x14), Some(hardware), Some(firmware)) =
-        (variant, hardware, firmware)
-    else {
+    let (Some(variant), Some(hardware), Some(firmware)) = (variant, hardware, firmware) else {
         return None;
     };
-    let stem = format!("intel/ibt-{variant}-{hardware}-{firmware}");
+    let stem = match variant {
+        // The 8260 and 8265: the boot parameters' device revision.
+        0x0b | 0x0c => {
+            let device = fields[4]
+                .strip_prefix("dev-")
+                .filter(|field| hex_field(field, 4))?;
+            let device = u16::from_str_radix(device, 16).ok()?;
+            format!("intel/ibt-{variant}-{device}")
+        }
+        0x11..=0x14 => format!("intel/ibt-{variant}-{hardware}-{firmware}"),
+        _ => return None,
+    };
     let suffix = request.name.strip_prefix(stem.as_str())?;
     if !matches!(suffix, ".sfi" | ".ddc") {
         return None;
