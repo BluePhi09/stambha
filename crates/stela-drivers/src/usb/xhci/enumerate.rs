@@ -1346,7 +1346,8 @@ impl Controller {
                 "slot {slot} configuration {index} value={} validate",
                 head[5]
             ),
-            if bytes[..9] != head[..9] {
+            // The second read may come back shorter than the first.
+            if bytes.get(..9) != Some(&head[..9]) {
                 Err(BlockError::Unsupported(
                     "USB configuration header changed during enumeration",
                 ))
