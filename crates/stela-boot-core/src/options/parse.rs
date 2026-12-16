@@ -316,13 +316,15 @@ impl ParseState<'_> {
             "--survey" => options.survey = true,
             VERIFY_ON_READ => options.verify_on_read = true,
             UPDATE_RESTORE => options.update_restore = true,
+            // This release updates no macOS in place: a journal named by
+            // hand is not settled or written, and the boot goes on as if
+            // the option were absent. Its value is still read, so the
+            // option keeps its place on the line.
             UNDO_JOURNAL => {
-                options.undo_journal = Some(
-                    value()
-                        .ok_or(Error::MissingInstallSource)?
-                        .parse()
-                        .map_err(|_| Error::MissingInstallSource)?,
-                )
+                value()
+                    .ok_or(Error::MissingInstallSource)?
+                    .parse::<Guid>()
+                    .map_err(|_| Error::MissingInstallSource)?;
             }
             "--development-restore" => options.development_restore = true,
             "--idle-skip" => options.idle_skip = true,

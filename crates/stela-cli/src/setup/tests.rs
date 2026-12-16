@@ -413,6 +413,9 @@ fn environment(host: &FakeHost) -> Environment<'_> {
         bundle_revision: stela_loader::boot_bundle::REVISION,
         builds: SYNTHETIC_BUILDS,
         models: SYNTHETIC_MODELS,
+        // The update code is tested as it will ship once it passes; the
+        // tests below that leave this off show how this release refuses it.
+        macos_updates: true,
     }
 }
 
@@ -2971,6 +2974,72 @@ fn status_advises_update_stela_while_bundles_are_of_another_revision() {
     let error = repair.dispatch(&environment).unwrap_err().to_string();
     assert!(error.contains("repair needs macOS"), "{error}");
     assert_eq!(record(&f).bundle_revision, 1);
+}
+
+#[test]
+fn this_release_refuses_every_macos_update_before_the_stick_changes() {
+    let mut f = fixture(64 * GIB, false);
+    add_stela(&mut f);
+    setup(&environment(&f.host), command(&f, &f.esp)).unwrap();
+    let before = (snapshot(&f.esp), snapshot(&stela_volume(&f)));
+    let shipped = Environment {
+        macos_updates: false,
+        ..environment(&f.host)
+    };
+    let refused = |request: Request| {
+        let error = request.dispatch(&shipped).unwrap_err().to_string();
+        assert_eq!(error, MACOS_UPDATE_NOT_READY);
+        assert!(error.contains("Your stick was not changed"), "{error}");
+    };
+    // `stambha update --macos`, whatever it names: refused before
+    // Stambha itself is updated.
+    for build in [
+        "STELA2",
+        restore::payload::SYNTHETIC_BUILD,
+        "26C62",
+        "latest",
+    ] {
+        let mut request = update_request(&f, &f._dir.path().join("cache"));
+        request.macos = Some(build.into());
+        refused(request);
+    }
+    // The switch the home menu and `--macos` dispatch.
+    let mut request = update_request(&f, &f._dir.path().join("cache"));
+    request.action = Action::UpdateOs;
+    refused(request);
+    assert_eq!((snapshot(&f.esp), snapshot(&stela_volume(&f))), before);
+    // No undo journal, no update restore and no "Update macOS, keep my
+    // files" choice were written.
+    let choices = fs::read_to_string(f.esp.join(CHOICES_PATH)).unwrap_or_default();
+    assert!(!choices.contains(UPDATE_CHOICE), "{choices}");
+    assert!(!choices.contains("--undo-journal"), "{choices}");
+    assert!(!choices.contains("--update-restore"), "{choices}");
+    // Plain `stambha update` still runs: here it finds nothing to change.
+    let plain = update_request(&f, &f._dir.path().join("cache"));
+    assert!(plain.macos.is_none());
+    plain.dispatch(&shipped).unwrap();
+}
+
+#[test]
+fn this_release_refuses_macos_27_3_and_later_releases() {
+    let f = fixture(64 * GIB, true);
+    let environment = Environment {
+        builds: builds::SUPPORTED,
+        ..environment(&f.host)
+    };
+    for build in ["26C62", "26C70", "26D50"] {
+        let error = super::prepare::supported_release(&environment, build)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("newer than this Stambha supports"),
+            "{error}"
+        );
+        assert!(error.contains("use macOS 27.2 or older"), "{error}");
+    }
+    for build in ["26B123", "26B131", "26A434"] {
+        super::prepare::supported_release(&environment, build).unwrap();
+    }
 }
 
 #[test]

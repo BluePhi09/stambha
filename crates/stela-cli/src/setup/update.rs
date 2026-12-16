@@ -526,6 +526,7 @@ pub(super) fn update_os(
         named,
         accepted,
     } = options;
+    ensure!(environment.macos_updates, super::MACOS_UPDATE_NOT_READY);
     // Everything that can refuse the update comes before any download.
     check_bundle_revision(environment, &record)?;
     let build = match ipsw {

@@ -297,6 +297,17 @@ mod tests {
     }
 
     #[test]
+    fn this_release_admits_27_2_at_most_and_refuses_27_3() {
+        // 27.3's display values are recovered, but it is not tested: setup
+        // refuses it (`later_train` over `SUPPORTED`) and 27.2 stays the
+        // newest build it installs.
+        assert_eq!(DEFAULT.build, "26B123");
+        assert!(!tested("26C62"));
+        assert!(later_train(SUPPORTED, "26C62"));
+        assert!(!later_train(SUPPORTED, "26B123"));
+    }
+
+    #[test]
     fn a_release_is_later_than_the_recovered_ones_only_past_27_3() {
         assert!(!later_train(RECOVERED, "26C62"));
         assert!(!later_train(RECOVERED, "26C70"));

@@ -68,15 +68,15 @@ pub(super) fn prepare_restore_bundles(
 /// Refuse a build of a later release than every tested one, before anything
 /// is downloaded or erased for it.
 pub(super) fn supported_release(environment: &Environment<'_>, build: &str) -> Result<()> {
-    // A release past every build whose display values are recovered would be
-    // served an older link version, which panics its display driver. 27.3 is
-    // recovered, not tested: setup and `update` take it with the usual note.
+    // A release past every tested build may be served an older display link
+    // version, which panics its display driver. 27.3's values are recovered
+    // ([`builds::RECOVERED`]) but it has not booted on Stambha, so it is
+    // refused in this release, as in 0.6.6 beta 1.
     anyhow::ensure!(
-        !(builds::later_train(builds::RECOVERED, build)
-            && builds::later_train(environment.builds, build)),
+        !builds::later_train(environment.builds, build),
         "macOS {build} is newer than this Stambha supports and would stop before it shows a \
          picture; use macOS {} or older",
-        builds::RECOVERED[0].version
+        builds::DEFAULT.version
     );
     Ok(())
 }
