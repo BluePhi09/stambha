@@ -267,12 +267,16 @@ fn a_wifi_network_requires_every_image_an_intel_device_can_select() {
                 "iwlwifi-Qu-b0-hr-b0-77.ucode",
                 "iwlwifi-Qu-c0-hr-b0-77.ucode",
                 "iwlwifi-QuZ-a0-hr-b0-77.ucode",
+                "iwlwifi-Qu-b0-jf-b0-77.ucode",
+                "iwlwifi-Qu-c0-jf-b0-77.ucode",
+                "iwlwifi-QuZ-a0-jf-b0-77.ucode",
             ][..],
         ),
         (
             0x51f0,
             &[
                 "iwlwifi-so-a0-hr-b0-89.ucode",
+                "iwlwifi-so-a0-jf-b0-77.ucode",
                 "iwlwifi-so-a0-gf-a0-89.ucode",
                 "iwlwifi-so-a0-gf-a0.pnvm",
                 "iwlwifi-ma-b0-gf-a0-89.ucode",
