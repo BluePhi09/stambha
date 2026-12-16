@@ -969,12 +969,12 @@ fn a_gpu_lacking_files_is_told_why_in_the_order_a_user_can_act_on() {
 }
 
 /// A stick set up by an image with the AMD and Intel ports holds their files
-/// too: 481 files (`BUILT_BUNDLE` in `stela-cli`), in a manifest past the 128
+/// too: 487 files (`BUILT_BUNDLE` in `stela-cli`), in a manifest past the 128
 /// KiB and 256 files an NVIDIA image once read. This build's own files, the GSP-RM images among them, are found by
 /// their digests beside the others.
 #[test]
 fn a_stick_with_another_ports_files_still_gives_this_build_its_own() {
-    const FILES: usize = 483;
+    const FILES: usize = 487;
     let own = complete();
     let object =
         |sha256: &str, length: usize, source: &str, revision: &str, member: &str, license: &str| {
