@@ -190,6 +190,13 @@ impl core::fmt::Display for Callers {
 /// message names it.
 struct Failed(Option<stela_boot_core::heap::Failure>);
 
+/// The boot's first allocation that found no memory, for a stop that may
+/// have followed from it: C code that does not look for a null pointer
+/// faults on it. Nothing where every allocation was met.
+pub(crate) fn allocation_failure() -> impl core::fmt::Display {
+    Failed(crate::ALLOCATOR.first_failure())
+}
+
 impl core::fmt::Display for Failed {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let Some(failure) = self.0 else {

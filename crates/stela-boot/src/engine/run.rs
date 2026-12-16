@@ -1044,6 +1044,7 @@ pub(super) fn run<H: Host>(
         machine.observe_parallel_source(parallel::SourcePhase::SliceEnter);
         let stop = execute(machine, limit);
         machine.observe_parallel_source(parallel::SourcePhase::SliceExit);
+        crate::stop::rest_once_stopped();
         let service_now = host::rdtsc();
         host::outside_pause(service_now);
         let waited = matches!(stop, Stop::Waiting) || machine.yielded_for_interrupt(&stop);
