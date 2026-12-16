@@ -124,7 +124,7 @@ fn members(selection: &Selection) -> Vec<&'static str> {
 /// The USB Bluetooth and Ethernet files every boot reads, sorted; a file of
 /// the same bytes as another's is read once, under its first name (the
 /// AX211's and Meteor Lake's Intel DDC under the AX201's).
-const USB: [&str; 23] = [
+const USB: [&str; 35] = [
     "intel/ibt-0040-0041.sfi",
     "intel/ibt-0041-0041.sfi",
     "intel/ibt-0093-0291.ddc",

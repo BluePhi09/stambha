@@ -1259,6 +1259,10 @@ output_type(const struct stela_air_stage_io *io)
    case STELA_AIR_VARYING: case STELA_AIR_RENDER_TARGET: return stage_varying(io->primitive);
    case STELA_AIR_POINT_SIZE: case STELA_AIR_DEPTH: case STELA_AIR_CLIP_DISTANCE:
       return io->primitive == STELA_AIR_FLOAT && scalar;
+   /* Indices of any width, which the output widens: VFX's particle meshes,
+    * Weather's among them, write them as uchar. */
+   case STELA_AIR_LAYER: case STELA_AIR_VIEWPORT:
+      return scalar && io->primitive >= STELA_AIR_CHAR && io->primitive <= STELA_AIR_UINT;
    case STELA_AIR_PRIMITIVE_CULLED:
       return io->type_name_bytes == strlen("bool") && !memcmp(io->type_name, "bool", strlen("bool"));
    default: return integer && scalar; /* Indices, the primitive ID, masks and stencil. */
