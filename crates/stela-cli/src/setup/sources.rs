@@ -384,13 +384,17 @@ pub(super) fn cached_image(
     lookup
         .directories(environment)
         .iter()
-        .find_map(|directory| cached(directory, &lookup))
+        .find_map(|directory| cached(environment, directory, &lookup))
 }
 
 /// A complete image of `lookup`'s build and model in `directory`, or for
 /// boot files also a boot archive: the one a command downloaded, or the
 /// one a first setup left.
-fn cached(directory: &Path, lookup: &Lookup<'_>) -> Option<PathBuf> {
+fn cached(
+    environment: &Environment<'_>,
+    directory: &Path,
+    lookup: &Lookup<'_>,
+) -> Option<PathBuf> {
     let (build, model) = (lookup.build, lookup.model);
     let mut candidates = Vec::new();
     if lookup.need == Need::BootFiles {
@@ -419,8 +423,10 @@ fn cached(directory: &Path, lookup: &Lookup<'_>) -> Option<PathBuf> {
     candidates.into_iter().find(|path| {
         path.is_file()
             && restore::payload::identity(path, model).is_ok_and(|(_, found)| found == build)
-            && (lookup.need == Need::BootFiles
-                || restore::payload::holds_system_image(path).unwrap_or(false))
+            && match lookup.need {
+                Need::BootFiles => super::inputs::complete(environment, path, model),
+                _ => restore::payload::holds_system_image(path).unwrap_or(false),
+            }
     })
 }
 
