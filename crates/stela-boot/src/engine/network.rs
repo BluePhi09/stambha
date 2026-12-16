@@ -42,6 +42,16 @@ use stela_soc::machine::AppleDevices;
 pub const RELAY_BUFFER: usize = 1 << 20;
 
 /// No adapter a native driver runs: what to connect, as the screen says it.
+/// How long an install without a network waits for one
+/// ([`HostNetwork::wait_for_one`]) before it stops.
+const WAIT_MS: u64 = 15 * 60 * 1000;
+/// How often that wait looks for a link, and how often it tries an adapter
+/// whose link gave no address again.
+const WAIT_LOOK_MS: u64 = 500;
+const WAIT_RETRY_MS: u64 = 60_000;
+/// What to do about it, as the screen says it meanwhile.
+const WAIT_ADVICE: &str = "Installing macOS needs the internet. Plug in an Ethernet cable, or plug in your phone and turn on USB tethering now. Keep the phone unlocked. The install goes on by itself.";
+
 const NO_ADAPTER: &str = "No supported network adapter. Connect wired Ethernet: most Intel and Realtek adapters, Aquantia adapters, Broadcom's BCM5720, BCM5761 and BCM5762, a Realtek or ASIX USB adapter, an Android phone with USB tethering on, or an iPhone that already trusts this computer for USB tethering.";
 /// What the screen says when DHCP gives the first adapter no lease.
 const NO_LEASE: &str = "No automatic network address. Connect Ethernet to a network with DHCPv4 or IPv6 router advertisements, or set an address with `stambha settings --ipv4 ADDRESS/PREFIX` on another computer. Stateful DHCPv6 is unsupported.";
@@ -71,6 +81,12 @@ impl Links {
             carriers = devices.iter_mut().map(|device| device.carrier()).collect();
         });
         carriers
+    }
+
+    /// Let the USB adapters that left the bus go ([`Adapter::gone`]).
+    fn drop_gone(&mut self) {
+        let devices = &mut self.devices;
+        in_loader_root(self.root, || devices.retain(|device| !device.gone()));
     }
 
     /// The adapters with carrier now first, each group in probe order: a
@@ -591,6 +607,90 @@ impl HostNetwork {
                 NO_LEASE,
                 failures = failures.join("\n")
             ))
+        }
+    }
+
+    /// An install's network after [`Self::open`] gave `refusal`: waits for
+    /// a cable, a phone's USB tethering or a USB adapter, and opens it.
+    ///
+    /// A phone drops its tethering when the PC's USB ports are taken over
+    /// from the firmware, as their reset looks to it like an unplugged
+    /// cable. 0.6.6 then saw it leave ("SET_CONFIGURATION: USB transaction
+    /// error"), looked no more and stopped the install (Marie, an HP laptop
+    /// with a Galaxy phone). The USB ports are served here as they are while
+    /// macOS runs, and an adapter that starts joins `links`. Keyboards and
+    /// pointers that arrive meanwhile go to `inputs`.
+    pub fn wait_for_one(
+        refusal: crate::Refusal,
+        links: &mut Links,
+        usb: &mut super::usb::HostUsb,
+        inputs: &mut Vec<stela_drivers::input::InputDevice>,
+        clock: Clock,
+        handoff: &crate::handoff::Handoff,
+        options: &stela_boot_core::options::System,
+    ) -> Result<Self> {
+        let mut refusal = refusal;
+        output::arguments(format_args!(
+            "NETWORK waiting up to {} s for one: {refusal}\n",
+            WAIT_MS / 1000
+        ));
+        crate::status::info(WAIT_ADVICE);
+        let mut carriers = links.carriers();
+        let start = output::now();
+        let (mut looked, mut tried, mut shown) = (start, start, u64::MAX);
+        loop {
+            let waited = output::millis_since(start);
+            if waited >= WAIT_MS {
+                output::arguments(format_args!("NETWORK wait ended without one\n"));
+                return Err(refusal);
+            }
+            super::step_watchdog::progress();
+            let left = (WAIT_MS - waited) / 1000;
+            if left / 5 != shown {
+                shown = left / 5;
+                crate::status::progress(&format!(
+                    "waiting for a cable or your phone's USB tethering, {} min {:02} s left",
+                    left / 60,
+                    left % 60
+                ));
+            }
+            inputs.extend(usb.poll());
+            let arrived = usb.take_links();
+            let mut open = !arrived.is_empty();
+            for link in arrived {
+                output::arguments(format_args!(
+                    "NETWORK adapter {} joined during the wait\n",
+                    link.location()
+                ));
+                links.devices.insert(0, link);
+            }
+            if !open && output::millis_since(looked) >= WAIT_LOOK_MS {
+                looked = output::now();
+                links.drop_gone();
+                let now = links.carriers();
+                // A link that came up; or one that was up and gave no
+                // address, after a while.
+                open = now.len() == carriers.len()
+                    && now
+                        .iter()
+                        .zip(&carriers)
+                        .any(|(&now, &before)| now && !before)
+                    || now.contains(&true) && output::millis_since(tried) >= WAIT_RETRY_MS;
+                carriers = now;
+            }
+            if !open {
+                core::hint::spin_loop();
+                continue;
+            }
+            match Self::open(links, clock, handoff, options) {
+                Ok(network) => return Ok(network),
+                Err(error) => {
+                    output::arguments(format_args!("NETWORK still none: {error}\n"));
+                    refusal = error;
+                }
+            }
+            (tried, shown) = (output::now(), u64::MAX);
+            carriers = links.carriers();
         }
     }
 

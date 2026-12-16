@@ -3870,7 +3870,7 @@ fn start_devices(
                 log,
                 fdr,
                 journal,
-                inputs,
+                mut inputs,
                 mut links,
                 network_account,
                 gpus,
@@ -4052,7 +4052,24 @@ fn start_devices(
             // install needs it, and the guest takes one of the others.
             let network = wants_network.then(|| {
                 crate::status::begin("Getting a network address");
-                network::HostNetwork::open(&mut links, host_clock, handoff, options)
+                let opened = network::HostNetwork::open(&mut links, host_clock, handoff, options);
+                // An install has nothing to do without one, so it waits for
+                // a cable or a phone where it stopped before.
+                let opened = match (opened, host_usb.as_mut()) {
+                    (Err(refusal), Some(usb)) if options.install.is_some() => {
+                        network::HostNetwork::wait_for_one(
+                            refusal,
+                            &mut links,
+                            usb,
+                            &mut inputs.devices,
+                            host_clock,
+                            handoff,
+                            options,
+                        )
+                    }
+                    (opened, _) => opened,
+                };
+                opened
                     .inspect(|network| crate::status::done(network.describe()))
                     .map(|network| network::Shared(Rc::new(RefCell::new(network))))
                     .inspect_err(|error| {
