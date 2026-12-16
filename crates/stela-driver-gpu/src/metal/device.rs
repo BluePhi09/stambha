@@ -175,6 +175,8 @@ pub struct Device<B: Backend, C: Compiler> {
     /// The most deferred bytes that only held work kept ([`DeviceMemory`]).
     peak_pinned: u64,
     allocated: u64,
+    /// The guest RAM among `allocated`.
+    imported: resources::Imported,
     /// Display layers composed from a device copy of their planes.
     display_copies: u64,
     /// The allocations that ran out of memory ([`reclaim`]).
@@ -407,6 +409,7 @@ impl<B: Backend, C: Compiler> Device<B, C> {
             release_serial: None,
             peak_pinned: 0,
             allocated: 0,
+            imported: resources::Imported::default(),
             display_copies: 0,
             shortage: reclaim::Shortage::default(),
             host_calls: None,
@@ -622,6 +625,7 @@ impl<B: Backend, C: Compiler> Device<B, C> {
         {
             self.book.learn_address(memory, va);
         }
+        self.imported.remove(memory);
         let kept = self.backend.kept_bound(memory);
         self.book.free(memory, self.completed, kept);
         self.backend.destroy(object);

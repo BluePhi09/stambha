@@ -1823,7 +1823,9 @@ impl<B: Backend, C: Compiler> Device<B, C> {
                 .is_some_and(|segment| !segment.signals.is_empty()),
             "a submission ends with a signal"
         );
-        self.backend.submit(&held.segments)
+        self.backend.submit(&held.segments)?;
+        self.share_submitted(held.serial);
+        Ok(())
     }
 
     /// Waits for the held work through `serial` whose arguments are being
@@ -2552,6 +2554,7 @@ impl<B: Backend, C: Compiler> Device<B, C> {
             kept.push_back((release, object, allocated));
         }
         self.deferred = kept;
+        self.share_completed();
         self.peak_pinned = self.peak_pinned.max(pinned);
         self.descriptors
             .retire_with(|release| !self.queue.reads(release));
