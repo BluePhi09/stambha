@@ -322,6 +322,8 @@ pub(super) struct Client {
     /// The way down finished: the keeper retires the peer.
     left: bool,
     reported: Vec<&'static str>,
+    /// The channel lines [`Client::note_channels`] gave, each once a boot.
+    noted_channels: Vec<String>,
     /// When the rules' last change comes to bear on the links.
     grace_ends: Option<u64>,
     bluetooth: coexistence::Bluetooth,
@@ -373,8 +375,38 @@ impl Client {
             leaving: false,
             left: false,
             reported: Vec::new(),
+            noted_channels: Vec::new(),
             grace_ends: None,
             bluetooth: coexistence::Bluetooth::default(),
+        }
+    }
+
+    /// Name, once a scan stage starts, the channels the card's answer gives
+    /// on each band and that answer; and, when it gives none, that the scans
+    /// listen on the world channels instead.
+    pub(super) fn note_channels(&mut self, answer: Option<String>, world: bool) {
+        let count = |band| {
+            self.channels
+                .iter()
+                .filter(|(channel, _)| channel.band == band)
+                .count()
+        };
+        let mut line = format!(
+            "iwlwifi: scan channels 2.4/5/6 GHz={}/{}/{} ({})",
+            count(Band::Ghz2),
+            count(Band::Ghz5),
+            count(Band::Ghz6),
+            answer.as_deref().unwrap_or("no country step"),
+        );
+        if world {
+            line.push_str(
+                "; no channel allowed by the card's answer: scanning world channels passively \
+                 (2.4 GHz 1-11, 5 GHz 36-48)",
+            );
+        }
+        if !self.noted_channels.contains(&line) {
+            self.noted_channels.push(line.clone());
+            self.events.push_back(keeper::Event::Notice(line));
         }
     }
 
