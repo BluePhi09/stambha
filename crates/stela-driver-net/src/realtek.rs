@@ -277,6 +277,9 @@ const JAM_US: u64 = 2_000_000;
 const JAM_EVENTS: u32 = 64;
 /// The restarts tried, each after twice the wait of the one before.
 const JAM_RESTARTS: u32 = 6;
+/// How long frames arrive after a restart before it counts as having
+/// worked, and the next jam starts from the first wait again.
+const JAM_HEALTHY_US: u64 = 60_000_000;
 
 /// A receiver that overflows its FIFO again and again while it hands over
 /// no frame and owns every slot of its ring. An RTL8168H (XID 541) did for
@@ -289,10 +292,20 @@ struct Jam {
     since: Option<u64>,
     events: u32,
     restarts: u32,
+    /// The first frame since the last restart.
+    healthy: Option<u64>,
 }
 impl Jam {
-    fn received(&mut self) {
+    /// A frame at `now`. One [`JAM_HEALTHY_US`] after the first since the
+    /// last restart takes the restarts back: that one worked.
+    fn received(&mut self, now: impl FnOnce() -> u64) {
         (self.since, self.events) = (None, 0);
+        if self.restarts != 0 {
+            let now = now();
+            if now.wrapping_sub(*self.healthy.get_or_insert(now)) >= JAM_HEALTHY_US {
+                (self.restarts, self.healthy) = (0, None);
+            }
+        }
     }
     /// An overflow at `now` with no frame: whether the chip is to be
     /// restarted.
@@ -304,7 +317,7 @@ impl Jam {
             && now.wrapping_sub(since) >= JAM_US << self.restarts
     }
     fn restarted(&mut self) {
-        self.received();
+        (self.since, self.events, self.healthy) = (None, 0, None);
         self.restarts += 1;
     }
 }
@@ -1197,7 +1210,7 @@ impl Realtek {
         let frame = self.receive.receive_with(&mut take);
         self.leave_multiple_fetch();
         if frame.is_some() {
-            self.jam.received();
+            self.jam.received(|| self.clock.now());
             return Ok(frame);
         }
         // rtl8169_interrupt acknowledges every event it read (rtl_ack_events
@@ -1222,7 +1235,7 @@ impl Realtek {
             self.leave_multiple_fetch();
         }
         if frame.is_some() {
-            self.jam.received();
+            self.jam.received(|| self.clock.now());
         } else if pending & RX_FIFO_OVERFLOW != 0
             && self.jam.overflowed(self.clock.now())
             && self.receive.device_owned() == DESCRIPTORS
