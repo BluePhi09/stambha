@@ -71,6 +71,8 @@ pub enum Event {
     SaeEnded(String),
     /// An operation the radio declines, which the link reports once.
     Unsupported(&'static str),
+    /// A line the link reports once, as the radio's notice.
+    Notice(String),
     /// The AP or the firmware ended the association.
     ConnectionLost,
     /// The firmware went with all it held, and the radio may be booting it
@@ -1307,6 +1309,7 @@ impl<R: Radio> Keeper<R> {
                 Event::Unsupported(operation) => {
                     self.fail(format!("{} unsupported: {operation}", R::NAME));
                 }
+                Event::Notice(line) => self.fail(line),
                 Event::ConnectionLost => {
                     self.fail(format!("{}: the AP ended the association", R::NAME));
                     self.state = State::Leaving {
@@ -1474,6 +1477,14 @@ impl<R: Radio> Keeper<R> {
             .filter(|(channels, _)| !channels.is_empty())
             .map(|(channels, ssids)| scan::Request::new(channels, ssids, Vec::new()))
             .collect::<Result<Vec<_>, _>>();
+        // With no channel on any band the scan ends before the radio hears
+        // anything: say so, where each such scan was silent "not found".
+        if parts.as_ref().is_ok_and(Vec::is_empty) {
+            self.fail(format!(
+                "{}: no channel to scan (2.4, 5 and 6 GHz all empty)",
+                R::NAME
+            ));
+        }
         match parts {
             Ok(parts) => self.next_scan(now, parts),
             Err(error) => {
