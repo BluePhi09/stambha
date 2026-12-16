@@ -185,7 +185,7 @@ pub(super) fn locate(environment: &Environment<'_>, lookup: &Lookup<'_>) -> Resu
     let directories = lookup.directories(environment);
     if let Some(path) = directories
         .iter()
-        .find_map(|directory| cached(directory, lookup))
+        .find_map(|directory| cached(environment, directory, lookup))
     {
         return Ok(Source::Cached(path));
     }

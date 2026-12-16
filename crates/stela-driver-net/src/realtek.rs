@@ -1225,7 +1225,7 @@ impl Realtek {
             self.jam.received();
         } else if pending & RX_FIFO_OVERFLOW != 0
             && self.jam.overflowed(self.clock.now())
-            && self.receive.device_owned() == ring::DESCRIPTORS
+            && self.receive.device_owned() == DESCRIPTORS
         {
             self.restart();
         }
