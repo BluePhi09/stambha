@@ -827,6 +827,28 @@ pub const INTEL_WIFI: &[Recipe] = &[
         1406720,
         "39d79587dd035bc84172b6bcf6de81217560088b0ceb06304d5121ba56db8d83",
     ),
+    // Jefferson Peak's, the integrated Wireless-AC 9560, 9462 and 9461 on the
+    // MACs of the AX201 and the AX211 (`cfg/rf-jf.c`, API 77 alone).
+    intel_wifi(
+        "intel/iwlwifi/iwlwifi-Qu-b0-jf-b0-77.ucode",
+        1323296,
+        "b66c0551a5c6c3db23d32d05914ee5450ed1af98e4c4723d04906db443cc9c5e",
+    ),
+    intel_wifi(
+        "intel/iwlwifi/iwlwifi-Qu-c0-jf-b0-77.ucode",
+        1323312,
+        "d54ea577cc799b2e53b55fc320f6d9b6742d6582af7359fed21c89495d315077",
+    ),
+    intel_wifi(
+        "intel/iwlwifi/iwlwifi-QuZ-a0-jf-b0-77.ucode",
+        1323320,
+        "5a9aef304c60d92b26878bf0c7e0c138776b71e5ce772de2f0fb7455d5340478",
+    ),
+    intel_wifi(
+        "intel/iwlwifi/iwlwifi-so-a0-jf-b0-77.ucode",
+        1446036,
+        "9dccba0a8ba98483cb8385398d013b693b5b37cbff9402763ba215cc4921386c",
+    ),
     intel_wifi(
         "intel/iwlwifi/iwlwifi-so-a0-hr-b0-89.ucode",
         1527004,
@@ -1656,10 +1678,14 @@ fn intel_wifi_images(device: u16) -> &'static [&'static str] {
             "iwlwifi-Qu-b0-hr-b0-77.ucode",
             "iwlwifi-Qu-c0-hr-b0-77.ucode",
             "iwlwifi-QuZ-a0-hr-b0-77.ucode",
+            "iwlwifi-Qu-b0-jf-b0-77.ucode",
+            "iwlwifi-Qu-c0-jf-b0-77.ucode",
+            "iwlwifi-QuZ-a0-jf-b0-77.ucode",
         ],
         // So and Ma MACs.
         0x7af0 | 0x7f70 | 0x51f0 | 0x54f0 | 0x7a70 | 0x51f1 | 0x2729 | 0x7e40 => &[
             "iwlwifi-so-a0-hr-b0-89.ucode",
+            "iwlwifi-so-a0-jf-b0-77.ucode",
             "iwlwifi-so-a0-gf-a0-89.ucode",
             "iwlwifi-so-a0-gf-a0.pnvm",
             "iwlwifi-ma-b0-gf-a0-89.ucode",
