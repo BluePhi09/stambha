@@ -2120,6 +2120,35 @@ unsafe extern "C" fn stela_libc_release(pointer: *mut u8, size: usize, alignment
     unsafe { dealloc(pointer, Layout::from_size_align_unchecked(size, alignment)) };
 }
 
+/// Grows in place where the heap has room after the block
+/// (`Heap::realloc`), so a large one needs no second block to be copied to.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn stela_libc_reallocate(
+    pointer: *mut u8,
+    old: usize,
+    size: usize,
+    alignment: usize,
+) -> *mut u8 {
+    if Layout::from_size_align(size, alignment).is_err() {
+        return ptr::null_mut();
+    }
+    // SAFETY: the C library gives back what it got with this size and
+    // alignment, and the new size, checked above, is never zero: a block has
+    // a header.
+    let grown = unsafe {
+        alloc::alloc::realloc(
+            pointer,
+            Layout::from_size_align_unchecked(old, alignment),
+            size,
+        )
+    };
+    if !grown.is_null() {
+        LIBC_HEAP.allocated(size);
+        LIBC_HEAP.released(old);
+    }
+    grown
+}
+
 #[unsafe(no_mangle)]
 unsafe extern "C" fn stela_libc_log(pointer: *const u8, size: usize) {
     // SAFETY: the C library's live text.
