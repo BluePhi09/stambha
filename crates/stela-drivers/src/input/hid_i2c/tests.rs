@@ -466,14 +466,18 @@ fn malformed_or_wrong_id_reports_never_escape_as_valid_data() {
         }
     );
     let (mut d, h) = ready();
-    h.borrow_mut().input.push_back(vec![33, 0]);
-    assert!(matches!(
-        d.poll().unwrap_err().kind,
-        ErrorKind::ReportLength {
-            actual: 33,
-            maximum: 32
-        }
-    ));
+    // An incomplete input report is dropped, as Linux drops it, and the next
+    // one still arrives.
+    for length in [33u16, 1, 0xff00] {
+        h.borrow_mut()
+            .input
+            .push_back(length.to_le_bytes().to_vec());
+        assert_eq!(d.poll().unwrap(), Some(InputReport::Empty));
+        assert!(d.is_ready());
+    }
+    h.borrow_mut().input.push_back(vec![0x00, 0xff]);
+    assert!(!d.settle(1_000).unwrap());
+    assert!(d.is_ready());
 }
 #[test]
 fn invalid_user_report_requests_do_not_publish_or_break_the_ready_device() {
@@ -827,8 +831,5 @@ fn exact_bad_input_size_profiles_expose_original_header_and_all_bytes() {
     let (mut d, h) = device(0x048d, 0x837b);
     d.initialize().unwrap();
     h.borrow_mut().input.push_back(vec![33, 0, 17, 1, 2]);
-    assert!(matches!(
-        d.poll().unwrap_err().kind,
-        ErrorKind::ReportLength { .. }
-    ));
+    assert_eq!(d.poll().unwrap(), Some(InputReport::Empty));
 }

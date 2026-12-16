@@ -452,9 +452,6 @@ impl<B: Bus, I: Interrupt, T: Timer> Device<B, I, T> {
                 if length == 0 {
                     return Ok(());
                 }
-                if !(self.quirks.elan && length == u16::MAX) {
-                    self.input_length(length)?;
-                }
                 self.discarded_before_start = self.discarded_before_start.saturating_add(1);
                 if self.timer.elapsed_us(start) >= self.reset_timeout_us {
                     return Err(ErrorKind::InputDrainTimeout);
@@ -463,10 +460,7 @@ impl<B: Bus, I: Interrupt, T: Timer> Device<B, I, T> {
             }
         }
         while self.interrupt.asserted().map_err(ErrorKind::Interrupt)? {
-            let length = self.read_input()?;
-            if length != 0 && !(self.quirks.elan && length == u16::MAX) {
-                self.input_length(length)?;
-            }
+            self.read_input()?;
             self.discarded_before_start = self.discarded_before_start.saturating_add(1);
             if self.timer.elapsed_us(start) >= self.reset_timeout_us {
                 return Err(ErrorKind::InputDrainTimeout);
@@ -606,7 +600,10 @@ impl<B: Bus, I: Interrupt, T: Timer> Device<B, I, T> {
     /// zero-length input) came, which ends the watch. Reports in the window
     /// are discarded and counted with those before start. A polled device
     /// cannot tell a reset from its empty register: it waits the window out
-    /// and drains its register.
+    /// and drains its register. A report of an impossible length is discarded
+    /// like any other, as Linux's `i2c_hid_get_input` drops an incomplete
+    /// one: the pads that send one right after their mode switch (00 FF on
+    /// three testers' laptops) lost touchpad mode for it.
     pub fn settle(&mut self, us: u64) -> Result<bool, Error> {
         self.ready()?;
         self.act(State::Ready, |this| {
@@ -621,9 +618,6 @@ impl<B: Bus, I: Interrupt, T: Timer> Device<B, I, T> {
                     let length = this.read_input()?;
                     if length == 0 {
                         return Ok(true);
-                    }
-                    if !(this.quirks.elan && length == u16::MAX) {
-                        this.input_length(length)?;
                     }
                     this.discarded_before_start = this.discarded_before_start.saturating_add(1);
                 }
@@ -655,7 +649,10 @@ impl<B: Bus, I: Interrupt, T: Timer> Device<B, I, T> {
             if this.quirks.elan && length == u16::MAX {
                 return Ok(Some(InputReport::SpuriousInterrupt));
             }
-            let effective = this.input_length(length)?;
+            // Linux logs an incomplete report and goes on with the next one.
+            let Ok(effective) = this.input_length(length) else {
+                return Ok(Some(InputReport::Empty));
+            };
             if length == 2 {
                 return Ok(Some(InputReport::Empty));
             }
