@@ -450,7 +450,9 @@ const RESET_TIMEOUT_US: u64 = 1_000_000;
 const STOP_ENGINE_TIMEOUT_US: u64 = 500_000;
 const STOP_FIS_TIMEOUT_US: u64 = 1_000_000;
 const COMRESET_HOLD_US: u64 = 1_000;
-const SPIN_UP_TIMEOUT_US: u64 = 10_000_000;
+/// A large disk left spun down takes more than 10 s; a port's start has
+/// 20 s, and its first IDENTIFY comes after this.
+const SPIN_UP_TIMEOUT_US: u64 = 17_000_000;
 const COMMAND_TIMEOUT_US: u64 = 30_000_000;
 /// Linux `ata_eh_cmd_timeout_table` for the internal commands issued here:
 /// each class's timeouts, the next one taken after a timeout
@@ -1515,15 +1517,21 @@ pub fn attach(
             // A prior minimum failure forbids even starting the next port.
             control.ready()?;
             let started = match link {
-                Ok(Some(link)) => Disk::configure_port(
-                    port,
-                    link,
-                    capabilities,
-                    capabilities_2,
-                    clock,
-                    dma,
-                    control.clone(),
-                ),
+                Ok(Some(link)) => {
+                    // Each disk has the start's whole time: one that is slow
+                    // or dying took every later disk with it.
+                    stela_driver_base::working(&alloc::format!("{address} port {index}"));
+                    stela_driver_base::budget::renew();
+                    Disk::configure_port(
+                        port,
+                        link,
+                        capabilities,
+                        capabilities_2,
+                        clock,
+                        dma,
+                        control.clone(),
+                    )
+                }
                 Ok(None) => Ok(None),
                 Err(error) => Err(PortRefusal::unstarted(error, control.clone(), port)),
             };
@@ -1541,11 +1549,14 @@ pub fn attach(
                     let error = refusal.error.clone();
                     // Keep the actual partial port BEFORE any other decision.
                     kept.get_mut().host.retained_ports.push(refusal);
+                    control.port_ended();
                     control.ready()?;
                     kept.get_mut().failures.push((index, error));
                 }
             }
         }
+        // The last port's failure is its own, not the controller's.
+        stela_driver_base::budget::renew();
         // ahci_init_controller: IS cleared, then GHC.IE set, once a port
         // sends messages.
         if kept.disks.iter().any(|disk| disk.signal.is_some()) {

@@ -226,8 +226,11 @@ fn processor_gs() -> u64 {
 
 /// A driver starts on `device`: the boot log names it before the start
 /// begins, so a start that never ends leaves its culprit in the record the
-/// USB log receives when it resumes, and the screen's step shows it.
+/// USB log receives when it resumes, and the screen's step shows it. Each
+/// has the step watchdog's whole time, as each has its start's
+/// (`stela_driver_base::budget::renew`).
 fn device_starting(device: &str) {
+    super::step_watchdog::progress();
     output::arguments(format_args!("HOST DEVICE {device} start\n"));
     crate::status::progress(device);
 }
