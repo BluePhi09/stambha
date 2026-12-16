@@ -1144,13 +1144,7 @@ pub(super) fn setup(environment: &Environment<'_>, mut command: Request) -> Resu
         identity.verify(host)?;
         eprintln!("Erasing {disk} ({name})");
         host.erase(&disk, USB_VOLUME)?;
-        let volume = host
-            .disks()?
-            .into_iter()
-            .find(|d| d.identifier == disk)
-            .and_then(|d| d.partitions.into_iter().find_map(|p| p.mount))
-            .with_context(|| format!("{disk} has no mounted volume after it was erased"))?;
-        command.usb = volume;
+        command.usb = erased_volume(host, &disk)?;
     }
     let plan = plan(environment, &command, ipsw, early)?;
     let mut report = describe(&plan)?;
@@ -1320,4 +1314,32 @@ pub(super) fn apply(environment: &Environment<'_>, plan: Plan) -> Result<()> {
         eprintln!("Note: {note}");
     }
     Ok(())
+}
+
+/// Where the volume of `disk`, just erased, is mounted. The host may unmount
+/// it for a moment and mount it again as it looks at the new partitions, so
+/// a listing without it is made again for up to 20 seconds.
+fn erased_volume(host: &dyn Host, disk: &str) -> Result<PathBuf> {
+    const LOOKS: u32 = 100;
+    let mut look = 1;
+    loop {
+        let found = host.disks().map(|disks| {
+            disks
+                .into_iter()
+                .find(|found| found.identifier == disk)
+                .and_then(|found| found.partitions.into_iter().find_map(|p| p.mount))
+        });
+        match found {
+            Ok(Some(volume)) => return Ok(volume),
+            found if look == LOOKS => {
+                found?;
+                bail!(
+                    "{disk} was erased, but this computer did not mount it again; take the stick \
+                     out, plug it in again and run this once more"
+                );
+            }
+            _ => std::thread::sleep(std::time::Duration::from_millis(200)),
+        }
+        look += 1;
+    }
 }
