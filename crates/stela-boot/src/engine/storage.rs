@@ -1196,6 +1196,10 @@ impl stela_drivers::probe::Observer for Observer {
         &mut self,
         identity: &stela_drivers::bus::pci::Identity,
     ) -> stela_drivers::probe::Start {
+        // Each device's start has the step watchdog's whole time: without
+        // this the starts of one pass shared it, and a disk that took its
+        // time after others that did froze the boot.
+        super::step_watchdog::progress();
         let function = device_starts::Function::from(identity);
         let is_first = self.first == Some(function.address);
         if !self.resumed && !is_first && !core::mem::replace(&mut self.told_unrecorded, true) {

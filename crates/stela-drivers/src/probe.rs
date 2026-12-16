@@ -1331,7 +1331,7 @@ pub struct Devices {
 /// started by the firmware meet in a few seconds. A device that answers
 /// starts far inside this; one that stops answering is given up here even
 /// when a driver's per-step bounds would add up to more.
-pub const DEVICE_START_US: u64 = 30_000_000;
+pub const DEVICE_START_US: u64 = 20_000_000;
 
 /// Said when an xHCI controller died as its devices started and was reset
 /// and attached a second time.

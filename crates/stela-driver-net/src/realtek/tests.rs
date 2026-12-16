@@ -25,7 +25,7 @@ impl Timer for Time {
     }
 }
 /// The probe's start budget for one PCI function (`probe::DEVICE_START_US`).
-const START_BUDGET_US: u64 = 30_000_000;
+const START_BUDGET_US: u64 = 20_000_000;
 #[derive(Default)]
 struct State {
     bytes: Vec<u8>,
