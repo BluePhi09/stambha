@@ -81,7 +81,7 @@ mod lifecycle;
 mod lpm;
 mod memory;
 mod minimum;
-use access::Access;
+pub(in crate::usb) use access::Access;
 use minimum::Minimum;
 use stela_driver_base::stepped::block_on;
 #[cfg(test)]

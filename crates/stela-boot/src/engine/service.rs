@@ -338,6 +338,10 @@ impl Service {
             if let Some(input) = input.as_mut() {
                 input.add(arrived);
             }
+            let links = usb.take_links();
+            if !links.is_empty() {
+                network::arrived(network.as_mut(), links, usb.root());
+            }
             // The part's time holds the console's input before it: the
             // host's port is read outside every lock.
             let console = fed.wrapping_sub(now);

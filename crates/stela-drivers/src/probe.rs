@@ -456,6 +456,8 @@ pub enum Adapter {
     UsbVendor(UsbEthernet),
     /// An Apple iPhone's USB tethering link (Linux ipheth).
     UsbIphone(UsbIphone),
+    /// No adapter: a port nothing is plugged into, for a PC without one.
+    Absent(Absent),
     Tg3(Box<native::Located<native::Tg3>>),
     Aqtion(Box<native::Located<net::aqtion::native::Attached>>),
     #[cfg(feature = "native-acpi")]
@@ -468,7 +470,33 @@ pub enum Adapter {
     BroadcomWifi(Box<native::Located<native::broadcom_wifi::Wifi>>),
 }
 
+/// The place of a network adapter on a PC that started without one: an
+/// Ethernet port with no cable, whose station address macOS keeps when a
+/// phone's USB tethering takes it over.
+pub struct Absent(pub net::Mac);
+
+impl Link for Absent {
+    fn mac(&self) -> net::Mac {
+        self.0
+    }
+    fn carrier(&mut self) -> bool {
+        false
+    }
+    fn transmit(&mut self, _frame: &[u8]) -> Result<(), net::LinkError> {
+        Ok(())
+    }
+    fn receive(&mut self) -> Result<Option<Vec<u8>>, net::LinkError> {
+        Ok(None)
+    }
+}
+
 impl Adapter {
+    /// Whether a USB adapter left the bus: plugged in again it is another
+    /// one, and this one never has a link again.
+    pub fn gone(&self) -> bool {
+        matches!(self, Self::Usb(device) if device.gone())
+    }
+
     /// Stable implementation name for diagnostics and driver verification.
     pub fn driver(&self) -> &'static str {
         match self {
@@ -480,6 +508,7 @@ impl Adapter {
             Self::Atl1c(_) => "atl1c",
             Self::Realtek(_) => "realtek",
             Self::Usb(_) => "usb-cdc",
+            Self::Absent(_) => "none",
             Self::UsbIphone(_) => "ipheth",
             Self::Tg3(_) => "tg3",
             Self::Aqtion(_) => "atlantic",
@@ -552,6 +581,7 @@ impl Adapter {
             Self::Atl1c(device) => &device.location,
             Self::Realtek(device) => &device.location,
             Self::Usb(device) => &device.location,
+            Self::Absent(_) => "none",
             Self::UsbVendor(device) => &device.location,
             Self::UsbIphone(device) => &device.location,
             Self::Tg3(device) => &device.location,
@@ -594,6 +624,7 @@ impl Link for Adapter {
             Self::Pch(device) => device.adopts_station(),
             Self::Realtek(device) => device.adopts_station(),
             Self::UsbVendor(device) => device.adopts_station(),
+            Self::Usb(device) => device.adopts_station(),
             _ => false,
         }
     }
@@ -602,6 +633,7 @@ impl Link for Adapter {
             Self::Pch(device) => device.adopt_station(mac),
             Self::Realtek(device) => device.adopt_station(mac),
             Self::UsbVendor(device) => device.adopt_station(mac),
+            Self::Usb(device) => device.adopt_station(mac),
             // The phone takes no address but its own, as its driver says.
             Self::UsbIphone(device) => device.adopt_station(mac),
             _ => false,
@@ -631,6 +663,7 @@ impl Link for Adapter {
             Self::Atl1c(device) => device.mac(),
             Self::Realtek(device) => device.mac(),
             Self::Usb(device) => device.mac(),
+            Self::Absent(device) => device.mac(),
             Self::UsbVendor(device) => device.mac(),
             Self::UsbIphone(device) => device.mac(),
             Self::Tg3(device) => device.mac(),
@@ -654,6 +687,7 @@ impl Link for Adapter {
             Self::Atl1c(device) => device.carrier(),
             Self::Realtek(device) => device.carrier(),
             Self::Usb(device) => device.carrier(),
+            Self::Absent(device) => device.carrier(),
             Self::UsbVendor(device) => device.carrier(),
             Self::UsbIphone(device) => device.carrier(),
             Self::Tg3(device) => device.carrier(),
@@ -677,6 +711,7 @@ impl Link for Adapter {
             Self::Atl1c(device) => device.carrier_wait_us(),
             Self::Realtek(device) => device.carrier_wait_us(),
             Self::Usb(device) => device.carrier_wait_us(),
+            Self::Absent(device) => device.carrier_wait_us(),
             Self::UsbVendor(device) => device.carrier_wait_us(),
             Self::UsbIphone(device) => device.carrier_wait_us(),
             Self::Tg3(device) => device.carrier_wait_us(),
@@ -700,6 +735,7 @@ impl Link for Adapter {
             Self::Atl1c(device) => device.signals(),
             Self::Realtek(device) => device.signals(),
             Self::Usb(device) => device.signals(),
+            Self::Absent(device) => device.signals(),
             Self::UsbVendor(device) => device.signals(),
             Self::UsbIphone(device) => device.signals(),
             Self::Tg3(device) => device.signals(),
@@ -828,6 +864,7 @@ impl Link for Adapter {
             Self::Atl1c(device) => device.transmit(frame),
             Self::Realtek(device) => device.transmit(frame),
             Self::Usb(device) => device.transmit(frame),
+            Self::Absent(device) => device.transmit(frame),
             Self::UsbVendor(device) => device.transmit(frame),
             Self::UsbIphone(device) => device.transmit(frame),
             Self::Tg3(device) => device.transmit(frame),
@@ -851,6 +888,7 @@ impl Link for Adapter {
             Self::Atl1c(device) => device.receive(),
             Self::Realtek(device) => device.receive(),
             Self::Usb(device) => device.receive(),
+            Self::Absent(device) => device.receive(),
             Self::UsbVendor(device) => device.receive(),
             Self::UsbIphone(device) => device.receive(),
             Self::Tg3(device) => device.receive(),
@@ -874,6 +912,7 @@ impl Link for Adapter {
             Self::Atl1c(device) => device.receive_reusing(frame),
             Self::Realtek(device) => device.receive_reusing(frame),
             Self::Usb(device) => device.receive_reusing(frame),
+            Self::Absent(device) => device.receive_reusing(frame),
             Self::UsbVendor(device) => device.receive_reusing(frame),
             Self::UsbIphone(device) => device.receive_reusing(frame),
             Self::Tg3(device) => device.receive_reusing(frame),
@@ -4116,7 +4155,7 @@ mod tests {
             },
         ));
         assert!(
-            devices.network_account()[0].ends_with("(its start took over 30 s and was given up)")
+            devices.network_account()[0].ends_with("(its start took over 20 s and was given up)")
         );
         // A failure that is the budget's own ending says it once.
         devices.failures[0].1 = Error::Device(BlockError::PciPower(
@@ -4124,7 +4163,7 @@ mod tests {
         ));
         assert_eq!(
             devices.network_account()[0],
-            "0000:03:00.0 10ec:8168 Ethernet: its start took over 30 s and was given up"
+            "0000:03:00.0 10ec:8168 Ethernet: its start took over 20 s and was given up"
         );
         // A started Broadcom PCIe Bluetooth function shares Wi-Fi's class
         // and is no network adapter.

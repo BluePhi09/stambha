@@ -1233,7 +1233,10 @@ fn run_guest(boot: Boot<'_>, mut host: OpenedHost, mut storage: Storage) -> ! {
     // Set in the boot's own tree like the sleep refusal below.
     let wifi_native = stela_boot_core::wifi_native::choose(
         wifi_native_asked(options),
-        guest_network.as_ref().map(network::GuestNetwork::wireless),
+        guest_network
+            .as_ref()
+            .filter(|network| !network.absent())
+            .map(network::GuestNetwork::wireless),
         handoff.wifi_native_earlier,
     );
     if let Some(line) = wifi_native.line() {
@@ -4101,7 +4104,19 @@ fn start_devices(
                              adapter is free for it",
                     );
                 })
-                .ok(),
+                .ok()
+                // An installed macOS gets an Ethernet port with no link, so
+                // a phone's USB tethering can connect it later. A start
+                // whose own client holds the PC's adapter is an install,
+                // which keeps what it had.
+                .or_else(|| {
+                    network.is_none().then(|| {
+                        network::GuestNetwork::unplugged(
+                            network::unplugged_station(options.ecid),
+                            handoff.root,
+                        )
+                    })
+                }),
                 false => {
                     adapters.extend(links.devices.iter().map(|device| {
                         network::adapter_account(device.location(), "started, not used")

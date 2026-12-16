@@ -453,6 +453,7 @@ impl Controller {
         self.string_owned(slot, language, index)
     }
 
+    #[cfg(test)]
     pub(super) fn string_owned(&mut self, slot: u8, language: u16, index: u8) -> Option<String> {
         block_on(Self::string_with(
             &Access::blocking(self, None),

@@ -29,7 +29,7 @@ use stela_contracts::refuse;
 use stela_drivers::{
     Clock,
     net::{Link, LinkError, Mac},
-    probe::Adapter,
+    probe::{Absent, Adapter},
 };
 use stela_runtime::net::{
     Backoff, HttpPost, HttpRequest, HttpTransfer, NetError, Stack, TlsUnavailable, Transfer,
@@ -236,6 +236,14 @@ impl RootLink {
         // SAFETY: as in `carrier`.
         let _root = unsafe { RestoreRoot::try_enter(self.root) }?;
         Some(self.device.carrier())
+    }
+
+    /// Whether the adapter left the bus ([`Adapter::gone`]), as
+    /// [`Self::transmit_now`].
+    fn gone_now(&mut self) -> Option<bool> {
+        // SAFETY: as in `carrier`.
+        let _root = unsafe { RestoreRoot::try_enter(self.root) }?;
+        Some(self.device.gone())
     }
 
     /// The adapter's own state line (`Link::diagnostic`) for a service
@@ -1201,6 +1209,32 @@ fn station_address(link: &mut RootLink, who: &str) -> bool {
     false
 }
 
+/// The station address of macOS's port on a PC without an adapter: a
+/// locally administered one made from the Mac's `ecid`, so every start gives
+/// macOS the same port and it keeps its settings for it.
+pub(super) fn unplugged_station(ecid: Option<u64>) -> Mac {
+    let mixed = ecid
+        .unwrap_or(0x5374_616d_6268_61)
+        .wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    let [.., a, b, c, d, e] = mixed.to_be_bytes().map(|byte| byte);
+    Mac([0x02, a, b, c, d, e])
+}
+
+/// The USB network adapters `links` started while macOS runs: spares of its
+/// network, or let go where macOS was started without one.
+pub(super) fn arrived(network: Option<&mut GuestNetwork>, links: Vec<Adapter>, root: u64) {
+    match network {
+        Some(network) => links.into_iter().for_each(|link| network.add_spare(link)),
+        None => {
+            output::arguments(format_args!(
+                "GUEST NETWORK none in this start: a network adapter plugged in now is used from \
+                 the next one\n"
+            ));
+            in_loader_root(root, || drop(links));
+        }
+    }
+}
+
 impl GuestNetwork {
     /// The first adapter left in `links` with carrier now; else, with a
     /// Wi-Fi network configured or saved, the first Wi-Fi adapter; else the
@@ -1305,7 +1339,6 @@ impl GuestNetwork {
             super::ident::Kind::Network,
             format_args!("{}", link.device.location()),
         );
-        let guest_mac = link.mac();
         let mut spares = Vec::new();
         let mut at = 0;
         while at < links.devices.len() {
@@ -1325,7 +1358,13 @@ impl GuestNetwork {
                 refused: false,
             });
         }
-        Ok(Self {
+        Ok(Self::over(link, spares))
+    }
+
+    /// The guest network over `link`, whose station address macOS gets.
+    fn over(link: RootLink, spares: Vec<Spare>) -> Self {
+        let guest_mac = link.mac();
+        Self {
             link,
             guest_mac,
             spares,
@@ -1348,7 +1387,7 @@ impl GuestNetwork {
             dhcp: Default::default(),
             opened: output::now(),
             wifi: GuestWifi::default(),
-        })
+        }
     }
 
     pub fn mac(&self) -> Mac {
@@ -1359,6 +1398,52 @@ impl GuestNetwork {
     /// Wi-Fi hardware by default (`stela_boot_core::wifi_native`).
     pub fn wireless(&self) -> bool {
         self.link.device.wireless()
+    }
+
+    /// The guest network of a PC whose start found no adapter for it: macOS
+    /// sees an Ethernet port with no cable, at `mac`, which a phone's USB
+    /// tethering or a USB adapter started later carries
+    /// ([`Self::add_spare`]). Without it such a boot had no network at all
+    /// until the next one, whatever was plugged in.
+    pub fn unplugged(mac: Mac, root: u64) -> Self {
+        output::arguments(format_args!(
+            "GUEST NETWORK macOS has an Ethernet port with no link: a phone's USB tethering turned \
+             on while macOS runs connects it\n"
+        ));
+        Self::over(
+            RootLink::new(Adapter::Absent(Absent(mac)), root, None),
+            Vec::new(),
+        )
+    }
+
+    /// Whether the PC has no network adapter at all ([`Self::unplugged`]).
+    pub fn absent(&self) -> bool {
+        matches!(*self.link.device, Adapter::Absent(_)) && self.spares.is_empty()
+    }
+
+    /// A USB network adapter that started while macOS runs becomes a spare:
+    /// macOS moves to it once its own adapter has no link
+    /// ([`Self::carrier`]), and stays on it while it has one.
+    pub fn add_spare(&mut self, device: Adapter) {
+        let link = RootLink::new(device, self.link.root, None);
+        if !link.device.adopts_station() {
+            output::arguments(format_args!(
+                "GUEST NETWORK adapter {} cannot take macOS's network address: it is used from the \
+                 next start\n",
+                link.device.location()
+            ));
+            return;
+        }
+        output::arguments(format_args!(
+            "GUEST NETWORK adapter {} joined while macOS runs: macOS moves to it while its own has \
+             no link\n",
+            link.device.location()
+        ));
+        self.spares.push(Spare {
+            link,
+            up_since: None,
+            refused: false,
+        });
     }
 
     /// Serve the guest's native Wi-Fi chip, when the board presents it,
@@ -1531,6 +1616,10 @@ impl GuestNetwork {
             if carrier {
                 self.up_since = Some(now);
                 self.down_since = None;
+                // A PC that started without an adapter has one now.
+                if let Ok(mut absent) = ABSENT.0.try_borrow_mut() {
+                    *absent = None;
+                }
             } else {
                 self.up_since = None;
                 self.down_since.get_or_insert(now);
@@ -1599,6 +1688,22 @@ impl GuestNetwork {
     /// macOS's native Wi-Fi gets its radio back (`network_link::wifi_home`),
     /// whose address the guest has had all along. Whether it moved.
     fn move_to_spare(&mut self, now: u64) -> bool {
+        // A phone unplugged, or whose tethering was turned off and on, is
+        // another device the next time: the one that left is let go.
+        let mut at = 0;
+        while at < self.spares.len() {
+            match self.spares[at].link.gone_now() {
+                None => return false,
+                Some(false) => at += 1,
+                Some(true) => {
+                    let spare = self.spares.remove(at);
+                    output::arguments(format_args!(
+                        "GUEST NETWORK spare adapter {} left\n",
+                        spare.link.device.location()
+                    ));
+                }
+            }
+        }
         for spare in self.spares.iter_mut().filter(|spare| !spare.refused) {
             let Some(up) = spare.link.carrier_now() else {
                 return false;
