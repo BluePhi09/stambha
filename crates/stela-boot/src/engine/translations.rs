@@ -115,6 +115,9 @@ const WRITABLE: u32 = 1;
 /// A segment was left out or cut to the budget: a merge would lose what
 /// was not read, so none runs.
 const PARTIAL: u32 = 2;
+/// The volume's partition is known though the pack is not written, as on a
+/// PC without the memory for it: the stored Metal pipelines still are.
+const PARTITION_KNOWN: u32 = 4;
 /// A segment's held length with this bit holds its header and index only:
 /// its records stay in the file, read when a lookup asks for them.
 const INDEX_ONLY: u64 = 1 << 63;
@@ -384,7 +387,13 @@ pub fn read(budget: u64, background: bool) -> Option<Opened> {
             && partition.is_some()
             && ram >= PACK_FLOOR
             && loaded.pack != PackRead::Skipped;
-        let flags = if writable { WRITABLE } else { 0 } | if loaded.partial { PARTIAL } else { 0 };
+        let flags = if writable { WRITABLE } else { 0 }
+            | if loaded.partial { PARTIAL } else { 0 }
+            | if partition.is_some() {
+                PARTITION_KNOWN
+            } else {
+                0
+            };
         // SAFETY: the exclusive loader allocation starts with the placement
         // header, which `read_journal` and `blank` left zero.
         let placement = unsafe {
@@ -1833,8 +1842,13 @@ pub fn install(region: &'static mut [u8]) -> Option<Guid> {
         AVAILABLE.capabilities.store(readable, Ordering::Release);
     });
     let partition = Guid(contents[16..32].try_into().expect("a GUID"));
-    (flags & WRITABLE != 0).then_some(partition)
+    PACK_WRITTEN.store(flags & WRITABLE != 0, Ordering::Release);
+    (flags & PARTITION_KNOWN != 0).then_some(partition)
 }
+
+/// Whether the engine writes the pack, not the stored pipelines alone
+/// ([`WRITABLE`], [`PARTITION_KNOWN`]).
+static PACK_WRITTEN: AtomicBool = AtomicBool::new(false);
 
 /// Whether the store's partition is staged ([`super::storage::try_stage`]):
 /// its commands then queue, and processors step its I/O in bounded steps.
@@ -1855,6 +1869,9 @@ pub fn set_partition(partition: Box<dyn BlockDevice>) {
     let translator = BOOT.with(|boot| {
         let boot = boot.as_mut()?;
         boot.partition = Some(partition);
+        if !PACK_WRITTEN.load(Ordering::Acquire) {
+            return None;
+        }
         AVAILABLE
             .capabilities
             .fetch_or(WRITE_PACK, Ordering::Release);
@@ -2823,7 +2840,8 @@ pub fn write() {
     AVAILABLE.shared_bound.store(0, Ordering::Release);
     let started = output::now();
     let held = WRITER.holding(true, Option::take).flatten();
-    let writable = BOOT.with(|boot| boot.as_ref().is_some_and(|boot| boot.partition.is_some()));
+    let writable = PACK_WRITTEN.load(Ordering::Acquire)
+        && BOOT.with(|boot| boot.as_ref().is_some_and(|boot| boot.partition.is_some()));
     if let Some(mut held) = held.filter(|_| writable) {
         let stats = held.writer.stats();
         output::arguments(format_args!(
