@@ -326,7 +326,7 @@ impl HostUsb {
             }
             for link in added.links.drain(..) {
                 output::arguments(format_args!(
-                    "USB NETWORK {}{} started while macOS runs\n",
+                    "USB NETWORK {}{} started after the PC's start\n",
                     link.location,
                     match &link.tethering {
                         Some(name) => format!(" (USB tethering: {name})"),

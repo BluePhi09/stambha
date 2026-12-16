@@ -645,6 +645,7 @@ impl HostNetwork {
                 return Err(refusal);
             }
             super::step_watchdog::progress();
+            crate::status::tick();
             let left = (WAIT_MS - waited) / 1000;
             if left / 5 != shown {
                 shown = left / 5;
