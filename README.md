@@ -30,6 +30,8 @@ Installing macOS next to Windows or Linux should never risk them. Stambha's inst
 
 ## Get started
 
+**New here? Follow the [install guide](https://garvitsurana271.github.io/stambha/guide/)**: it checks your PC and walks you through every step.
+
 1. **[Download Stambha](https://github.com/garvitsurana271/stambha/releases/latest)** for Windows or Linux. One download
    covers NVIDIA, AMD and Intel graphics; test builds are on Discord.
 2. **Make the USB stick:** run `stambha create` and pick your stick. Already on Stela? `stambha update` keeps your macOS.
