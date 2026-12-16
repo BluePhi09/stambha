@@ -1114,7 +1114,7 @@ pub(super) fn setup(environment: &Environment<'_>, mut command: Request) -> Resu
             // An Online stick keeps the boot files a later version prepares
             // from. An archive an earlier version kept may lack some, which
             // was found only after the erase.
-            let inputs = if install_image == Some(InstallImage::Network) && ipsw.is_file() {
+            let inputs = if install_image == InstallImage::Network && ipsw.is_file() {
                 ensure!(
                     super::inputs::complete(environment, &ipsw, command.model()),
                     "{} was made by an earlier version and lacks files this one needs; run this \
