@@ -219,9 +219,9 @@ fn a_boot_selects_exactly_the_files_its_pci_functions_need() {
             .1,
         "pci 10de:2c02"
     );
-    // About the GSP image and the small files, the USB files' 6.4 MB among
+    // About the GSP image and the small files, the USB files' 12.5 MB among
     // them, not the whole bundle.
-    assert!(pc.bytes() < 75_000_000, "{}", pc.bytes());
+    assert!(pc.bytes() < 80_000_000, "{}", pc.bytes());
     // An AX210: its image and PNVM and the database.
     let ax210 = select(&[pci(0x8086, 0x2725, 0x02)]);
     let mut expected: Vec<&str> = USB.to_vec();
