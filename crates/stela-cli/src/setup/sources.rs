@@ -390,11 +390,7 @@ pub(super) fn cached_image(
 /// A complete image of `lookup`'s build and model in `directory`, or for
 /// boot files also a boot archive: the one a command downloaded, or the
 /// one a first setup left.
-fn cached(
-    environment: &Environment<'_>,
-    directory: &Path,
-    lookup: &Lookup<'_>,
-) -> Option<PathBuf> {
+fn cached(environment: &Environment<'_>, directory: &Path, lookup: &Lookup<'_>) -> Option<PathBuf> {
     let (build, model) = (lookup.build, lookup.model);
     let mut candidates = Vec::new();
     if lookup.need == Need::BootFiles {

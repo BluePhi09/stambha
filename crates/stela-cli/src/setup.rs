@@ -164,6 +164,12 @@ const UPDATE_CHOICE: &str = "Update macOS, keep my files";
 /// end-to-end test, so it waits for a later version.
 const MACOS_UPDATE_NOT_READY: &str = "Updating macOS from the stick isn't ready yet. It's coming \
                                       in a later version. Your stick was not changed.";
+/// Why a switch to another macOS an earlier version began is not finished
+/// ([`Environment::macos_updates`]), said before anything changes.
+const SWITCH_NOT_FINISHED: &str = "An earlier Stambha stopped while it changed this stick's \
+                                   macOS, and this version can't finish that. Start over with \
+                                   `stambha create` on the stick's whole disk: it erases the \
+                                   stick, not the macOS on your PC.";
 thread_local! {
     /// Whether several plugged-in sticks hold Stela, so that a command a
     /// message names must name its stick.
@@ -1303,6 +1309,7 @@ impl Request {
             // download: a large one is asked about, unless the menu's
             // choice named its size.
             Action::Repair if record.replacing.is_some() => {
+                ensure!(environment.macos_updates, SWITCH_NOT_FINISHED);
                 let build = record.replacing.clone().unwrap_or_default();
                 let mut text = String::new();
                 let record = match needs_update(environment, &record) {

@@ -597,6 +597,12 @@ pub(super) fn plan(
         false => None,
         true => match super::record::interrupted(host, &esp, &command.usb) {
             Some(previous) => Some(previous),
+            None if !environment.macos_updates => bail!(
+                "{} already holds Stambha. Update it with {}, or {}",
+                command.usb.display(),
+                super::fix(&command.usb, "update"),
+                super::START_OVER
+            ),
             None => bail!(
                 "{} already holds Stambha. Update it with {} or {}, or {}",
                 command.usb.display(),
@@ -896,6 +902,10 @@ pub(super) fn setup(environment: &Environment<'_>, mut command: Request) -> Resu
     let host = environment.host;
     // Before anything is erased.
     command.read_wifi_passphrase(environment.ui)?;
+    super::addresses::Addresses::requested(&command)?;
+    if let Some(name) = &command.install {
+        machines::check_name(name)?;
+    }
     if command.fetch {
         builds::find_in(environment.builds, &command.build)?;
         super::prepare::supported_release(environment, &command.build)?;
@@ -1101,8 +1111,24 @@ pub(super) fn setup(environment: &Environment<'_>, mut command: Request) -> Resu
                     None => fs::metadata(&ipsw)?.len(),
                 }
             };
+            // An Online stick keeps the boot files a later version prepares
+            // from. An archive an earlier version kept may lack some, which
+            // was found only after the erase.
+            let inputs = if install_image == Some(InstallImage::Network) && ipsw.is_file() {
+                ensure!(
+                    super::inputs::complete(environment, &ipsw, command.model()),
+                    "{} was made by an earlier version and lacks files this one needs; run this \
+                     again without --ipsw, and they are downloaded",
+                    ipsw.display()
+                );
+                let names = super::inputs::names(environment, &ipsw, command.model())?;
+                restore::payload::members_bytes(&ipsw, &names)?
+            } else {
+                0
+            };
             let required = prepared.iter().map(|p| p.bytes).sum::<u64>()
                 + image_bytes
+                + inputs
                 + format::ESP_BYTES
                 + 4 * MARGIN;
             ensure!(
