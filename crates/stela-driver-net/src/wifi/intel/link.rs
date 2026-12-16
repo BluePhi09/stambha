@@ -953,7 +953,10 @@ impl<Q: BootIo, B: BiosIo> Wifi<Q, B> {
                             self.client.channels = scan.regulated_channels();
                             self.client
                                 .note_channels(scan.answer(), scan.world_fallback());
-                            self.chains = scan.chains();
+                            self.chains = self
+                                .restart
+                                .profile
+                                .capability_chains(scan.chains(), scan.mac_sku_flags());
                             self.eht = scan.eht_limits();
                             #[cfg(test)]
                             {
@@ -1213,8 +1216,11 @@ impl<Q: BootIo, B: BiosIo> Wifi<Q, B> {
                     Ok(ScanResultProgress::Observed(result)) => {
                         if let Ok(bss) = result.result() {
                             self.observe(bss);
-                            for nontransmitted in multiple_bssid::nontransmitted(bss) {
-                                self.observe(&nontransmitted);
+                            // `SUPPORTS_MULTI_BSSID` is an HE radio's.
+                            if self.radio != super::identity::Rf::Jf {
+                                for nontransmitted in multiple_bssid::nontransmitted(bss) {
+                                    self.observe(&nontransmitted);
+                                }
                             }
                         }
                     }

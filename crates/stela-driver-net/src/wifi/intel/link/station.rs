@@ -89,6 +89,9 @@ const MANAGEMENT_TID: u8 = 15;
 /// switching, Multiple BSSID, operating mode notifications and the largest
 /// count of MSDUs in an A-MSDU.
 const EXTENDED_CAPABILITIES: [u8; 9] = [4, 0, 0x40, 0, 0, 0, 0, 0xc0, 1];
+/// The same without Multiple BSSID, which iwlmvm gives a radio with HE alone
+/// (`SUPPORTS_MULTI_BSSID`).
+const EXTENDED_CAPABILITIES_WITHOUT_HE: [u8; 9] = [4, 0, 0, 0, 0, 0, 0, 0xc0, 1];
 /// `IWL_MVM_MISSED_BEACONS_THRESHOLD_LONG`.
 const MISSED_BEACONS: u32 = 19;
 /// `IWL_MVM_MISSED_BEACONS_SINCE_RX_THOLD`.
@@ -2071,7 +2074,7 @@ struct Device {
 /// them.
 fn capability_elements(band: Band, device: Device, widest: phy::Width) -> Vec<u8> {
     let mut elements = probe_elements(band, device, widest);
-    if device.family == Family::Ax200 {
+    if device.family == Family::Ax200 && device.radio != Rf::Jf {
         // `iwl_vendor_caps`: Intel's capabilities, with improved HE feedback.
         elements.extend_from_slice(&[221, 6, 0x00, 0x17, 0x35, 8, 1, 0]);
     }
@@ -2134,7 +2137,14 @@ fn probe_elements(band: Band, device: Device, widest: phy::Width) -> Vec<u8> {
     if band != Band::Ghz6 {
         element(45, &ht);
     }
-    element(127, &EXTENDED_CAPABILITIES);
+    element(
+        127,
+        if radio == Rf::Jf {
+            &EXTENDED_CAPABILITIES_WITHOUT_HE
+        } else {
+            &EXTENDED_CAPABILITIES
+        },
+    );
     if band == Band::Ghz5 {
         let mut vht = [0; 12];
         let capability: u32 = 2 // 11454-byte MPDUs
@@ -2154,14 +2164,18 @@ fn probe_elements(band: Band, device: Device, widest: phy::Width) -> Vec<u8> {
         vht[8..10].copy_from_slice(&map.to_le_bytes());
         element(191, &vht);
     }
-    elements.extend(he::capability(
-        band,
-        family,
-        radio,
-        two_streams,
-        wide,
-        eht.is_some(),
-    ));
+    // `iwl_init_sbands` gives HE to a band where NVM has `sku_cap_11ax_enable`;
+    // no radio before HR has it.
+    if radio != Rf::Jf {
+        elements.extend(he::capability(
+            band,
+            family,
+            radio,
+            two_streams,
+            wide,
+            eht.is_some(),
+        ));
+    }
     if band == Band::Ghz6 {
         elements.extend(he::six_ghz_capability(tx, rx));
     }
@@ -2191,7 +2205,8 @@ impl<Q: BootIo, B: BiosIo> Wifi<Q, B> {
     }
 
     /// The widest channel `band` offers this device. 320 MHz is EHT's, and
-    /// 6 GHz's alone.
+    /// 6 GHz's alone. A product with `bw_limit` 80 has no 160 MHz whatever the
+    /// channels' flags say.
     fn widest(&self, band: Band) -> phy::Width {
         let open = |closed: u32| {
             self.client
@@ -2200,7 +2215,7 @@ impl<Q: BootIo, B: BiosIo> Wifi<Q, B> {
                 .any(|(channel, flags)| channel.band == band && flags & closed == 0)
         };
         let eht = self.eht.is_some_and(EhtLimits::reaches_320);
-        if !open(NO_160MHZ) {
+        if self.restart.profile.stops_at_80() || !open(NO_160MHZ) {
             phy::Width::Mhz80
         } else if eht && band == Band::Ghz6 && open(NO_160MHZ | NO_320MHZ) {
             phy::Width::Mhz320
