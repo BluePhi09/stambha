@@ -391,6 +391,11 @@ impl<'a, B: CommandIo> Engine<'a, B> {
                     let boot: [u8; 6] = event[3..].try_into().unwrap();
                     self.boot = Some(boot);
                 }
+                // Linux's `btusb_recv_event_intel` acts on the two above
+                // and hands every other vendor event, the firmware's debug
+                // and exception reports among them, to the HCI core, which
+                // ignores it.
+                Some(subevent) if !matches!(subevent, 2 | 6) => {}
                 _ => return Err(Error::Protocol("unexpected/malformed Intel vendor event")),
             }
         }
