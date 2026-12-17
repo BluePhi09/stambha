@@ -1383,9 +1383,13 @@ fn perform_posted(gpu: &Installed, operation: Operation, code: u32) -> i64 {
     result
 }
 
-/// Calls withdrawn so far, for the report of the first and of each power of
-/// two after it.
+/// Calls withdrawn so far, for the report of the first
+/// [`WITHDRAWN_SHOWN`] and of each power of two after them.
 static WITHDRAWN: AtomicU64 = AtomicU64::new(0);
+/// How many withdrawn calls are each reported: the third of a boot was the
+/// submission whose refusal lost the device, and no line named it (stambha
+/// issue #147).
+const WITHDRAWN_SHOWN: u64 = 32;
 
 /// Posts `request` and waits for its result, within the bounds of
 /// [`posted_call`]: None when it was withdrawn, no task having taken it by
@@ -1410,7 +1414,7 @@ fn posted_wait(gpu: &Installed, request: &Request, code: u32) -> Option<i64> {
             // rather than failing for a wait.
             let again = super::gate::defer_for_wait();
             let count = WITHDRAWN.fetch_add(1, Ordering::Relaxed) + 1;
-            if count.is_power_of_two() {
+            if count <= WITHDRAWN_SHOWN || count.is_power_of_two() {
                 output::arguments(format_args!(
                     "GPU call {code:#x} withdrawn after {} ms on PE {}: no task took it; \
                      answered {}, {} ({count} withdrawn)\n",

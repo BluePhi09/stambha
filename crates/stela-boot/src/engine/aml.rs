@@ -47,7 +47,7 @@ use core::{
     cell::{Cell, RefCell},
     ffi::{c_char, c_void},
     ptr::{self, NonNull},
-    sync::atomic::{AtomicBool, AtomicU32, Ordering},
+    sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
 };
 use stela_boot_core::{
     acpi_hardware::{self as hardware_mode, Admit, EcGovernor, SciGovernor},
@@ -91,6 +91,10 @@ const HEADER: usize = 16;
 /// rather than a stop. Linux has no such bound; it has ACPICA's 30 s per
 /// While loop, which nested methods and repeated loops add up past.
 const AML_BOUND_MS: u32 = 10_000;
+
+/// The milliseconds AML's Sleep asked for so far, each of which the boot
+/// processor spins through.
+static SLEPT_MS: AtomicU64 = AtomicU64::new(0);
 
 /// `call` into the firmware's AML under [`AML_BOUND_MS`], and whether it
 /// finished within it. Past it, the methods running end with errors
@@ -503,6 +507,7 @@ impl Provider {
     /// through it, as through the drivers' own waits: a table load that
     /// sleeps for seconds showed a still screen, which reads as a hang.
     fn milliseconds(&self, milliseconds: u64) {
+        SLEPT_MS.fetch_add(milliseconds, Ordering::Relaxed);
         let start = host::rdtsc();
         let ticks = self.tsc_hz / 1000 * milliseconds;
         while host::rdtsc().wrapping_sub(start) < ticks {
@@ -2191,8 +2196,19 @@ impl HostAcpi {
                     // SAFETY: as above.
                     let smi_writes = || unsafe { &*self.provider }.smi_writes.get().count;
                     let before = smi_writes();
+                    let slept = SLEPT_MS.load(Ordering::Relaxed);
+                    let started = host::fresh_counter();
                     let result = self.session.with_interpreter_slack(|| event.dispatch());
+                    let took =
+                        host::fresh_counter().wrapping_sub(started) / (host::COUNTER_HZ / 1000);
+                    let slept = SLEPT_MS.load(Ordering::Relaxed).wrapping_sub(slept);
                     let smis = smi_writes().saturating_sub(before);
+                    if governor.held(took) {
+                        output::arguments(format_args!(
+                            "{}",
+                            hardware_mode::held_line(number, took, slept)
+                        ));
+                    }
                     if governor.first(number) {
                         match result {
                             Ok(()) => output::arguments(format_args!(

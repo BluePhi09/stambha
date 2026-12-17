@@ -403,6 +403,22 @@ struct Held {
     mappings: Vec<(usize, Mapping)>,
 }
 
+/// How often the device submits work the kernel driver never saw before it
+/// gives the device up as lost: at the 400 ms a host call waits for a task,
+/// past the 10 s one call into the firmware's AML may hold the boot
+/// processor, which runs those tasks.
+const UNSENT_TRIES: u32 = 30;
+
+/// A submission the kernel driver never saw ([`Error::NotTaken`]), tracked
+/// and promised as submitted: it goes to the queue before any other.
+#[derive(Debug)]
+struct Unsent {
+    held: Held,
+    /// What a refusal of it undoes.
+    state: SubmissionState,
+    tries: u32,
+}
+
 /// One commit's prepared work. Only indirect mapping updates split it.
 enum HeldBatch {
     One(Held),
@@ -435,6 +451,9 @@ pub(super) struct Queue {
     counters: Slab<CounterBuffer>,
     /// Committed work not yet submitted, in commit order.
     held: VecDeque<Held>,
+    /// Submissions the kernel driver never saw and those tracked behind
+    /// them, in queue order.
+    unsent: VecDeque<Unsent>,
     /// Signals each indirect mapping update's step once its arguments are
     /// copied; created with the first.
     steps: Option<Semaphore>,
@@ -493,8 +512,12 @@ impl Queue {
     /// and has not been seen to finish, when one holds upload chunks or
     /// `deferred` says released objects wait: what a device out of memory
     /// waits for ([`super::reclaim`]). Held work, and work whose rest waits
-    /// for an event, is left out: no wait the device makes ends it.
+    /// for an event, is left out: no wait the device makes ends it. So is
+    /// everything while a submission has not reached the kernel driver.
     pub(super) fn retiring_serial(&self, deferred: bool) -> Option<u64> {
+        if !self.unsent.is_empty() {
+            return None;
+        }
         let running = self
             .in_flight
             .iter()
@@ -1447,7 +1470,18 @@ impl<B: Backend, C: Compiler> Device<B, C> {
     /// command buffer's segments before its first wait nothing promises yet
     /// are submitted; the rest, and work whose arguments are unread, hold
     /// only their queue's later work.
+    ///
+    /// Work the kernel driver never saw goes first, and while it still does
+    /// not take it the rest stays held, in order.
     fn advance(&mut self) -> Result<()> {
+        while let Some(unsent) = self.queue.unsent.pop_front() {
+            if self.lost {
+                return Err(Error::DeviceLost);
+            }
+            if !self.send(unsent)? {
+                return Ok(());
+            }
+        }
         let mut blocked: Vec<[u64; 2]> = Vec::new();
         let mut index = 0;
         while index < self.queue.held.len() {
@@ -1493,6 +1527,9 @@ impl<B: Backend, C: Compiler> Device<B, C> {
             // A refused submission is settled with its command buffer so
             // waits end; only a driver-reported loss loses the device.
             self.submit_and_settle(held)?;
+            if !self.queue.unsent.is_empty() {
+                return Ok(());
+            }
             // What it signals may have readied work passed over.
             if !blocked.is_empty() {
                 blocked.clear();
@@ -1508,6 +1545,7 @@ impl<B: Backend, C: Compiler> Device<B, C> {
     fn submits_now(&self, held: &Held) -> bool {
         let order = [held.key, held.queue];
         !self.lost
+            && self.queue.unsent.is_empty()
             && held.step == 0
             && !self
                 .queue
@@ -1655,20 +1693,55 @@ impl<B: Backend, C: Compiler> Device<B, C> {
     /// Drivers with a submit thread name a refused submission by its signals
     /// and still make them; ANV returns an allocation failure from execbuf
     /// without either, so the waits would otherwise never end. A driver that
-    /// reports actual loss still loses the device.
+    /// reports actual loss still loses the device. A submission the kernel
+    /// driver never saw is no failure: [`Self::advance`] makes it again.
     fn submit_and_settle(&mut self, held: Held) -> Result<()> {
         let state = self.submission_state(&held);
-        match self.submit_held(held) {
-            Ok(()) => Ok(()),
-            Err(error) if error == Error::DeviceLost => {
-                self.lost = true;
-                Err(error)
+        match self.prepare_held(held) {
+            Ok(held) => {
+                let tries = 0;
+                let unsent = Unsent { held, state, tries };
+                if self.queue.unsent.is_empty() {
+                    self.send(unsent).map(drop)
+                } else {
+                    self.queue.unsent.push_back(unsent);
+                    Ok(())
+                }
             }
-            Err(error) => {
-                self.refuse_submission(state, error);
-                Err(error)
-            }
+            Err(error) => Err(self.settle(state, error)),
         }
+    }
+
+    /// Submits prepared work; false when the kernel driver never saw it,
+    /// which keeps it first in line. The boot processor, which runs the
+    /// kernel driver, may be held for a second by one firmware method: on a
+    /// TECNO K15S (i5-13420H) each such loss ended WindowServer (stambha
+    /// issue #147).
+    fn send(&mut self, mut unsent: Unsent) -> Result<bool> {
+        match self.backend.submit(&unsent.held.segments) {
+            Ok(()) => {
+                self.share_submitted(unsent.held.serial);
+                Ok(true)
+            }
+            Err(Error::NotTaken) if unsent.tries + 1 < UNSENT_TRIES => {
+                unsent.tries += 1;
+                self.queue.unsent.push_front(unsent);
+                Ok(false)
+            }
+            Err(Error::NotTaken) => Err(self.settle(unsent.state, Error::DeviceLost)),
+            Err(error) => Err(self.settle(unsent.state, error)),
+        }
+    }
+
+    /// Settles a submission that failed with `error`, which it answers: a
+    /// loss loses the device, any other fails its command buffer.
+    fn settle(&mut self, state: SubmissionState, error: Error) -> Error {
+        if error == Error::DeviceLost {
+            self.lost = true;
+        } else {
+            self.refuse_submission(state, error);
+        }
+        error
     }
 
     /// The flight's counts, completion and named signals before `held` is
@@ -1732,7 +1805,10 @@ impl<B: Backend, C: Compiler> Device<B, C> {
                 flight.track = Track::Done;
             }
         }
-        self.queue.timeline_serial = state.timeline_serial;
+        // Work tracked behind it may signal the timeline past that.
+        if self.queue.unsent.is_empty() {
+            self.queue.timeline_serial = state.timeline_serial;
+        }
         for (semaphore, value) in signals {
             self.note_reached_event(semaphore, value);
         }
@@ -1750,11 +1826,12 @@ impl<B: Backend, C: Compiler> Device<B, C> {
     }
 
     /// Makes held segments' binds, reading indirect regions from the copies
-    /// of their arguments, and submits the segments. Metal leaves regions
+    /// of their arguments, and tracks the segments as submitted, for
+    /// [`Self::send`] to submit next. Metal leaves regions
     /// outside a texture undefined, as it does textures destroyed while in
     /// use, and counts past the buffer's end; none maps anything. A count
     /// past [`MAP_INDIRECT_MAPPINGS`] maps that many and is reported.
-    fn submit_held(&mut self, mut held: Held) -> Result<()> {
+    fn prepare_held(&mut self, mut held: Held) -> Result<Held> {
         for (segment, mapping) in core::mem::take(&mut held.mappings) {
             let request = match mapping {
                 Mapping::Request(request) => request,
@@ -1823,16 +1900,18 @@ impl<B: Backend, C: Compiler> Device<B, C> {
                 .is_some_and(|segment| !segment.signals.is_empty()),
             "a submission ends with a signal"
         );
-        self.backend.submit(&held.segments)?;
-        self.share_submitted(held.serial);
-        Ok(())
+        Ok(held)
     }
 
     /// Waits for the held work through `serial` whose arguments are being
-    /// copied to be submitted; `false` when a step's wait times out. Work
-    /// waiting for an event stays held: only a signal readies it.
+    /// copied to be submitted; `false` when a step's wait times out, or
+    /// while the kernel driver takes no submission. Work waiting for an
+    /// event stays held: only a signal readies it.
     fn submit_held_through(&mut self, serial: u64, timeout: u64) -> Result<bool> {
         self.advance()?;
+        if !self.queue.unsent.is_empty() {
+            return Ok(false);
+        }
         let steps = self.queue.steps;
         while let Some(step) = self
             .queue
@@ -1850,6 +1929,9 @@ impl<B: Backend, C: Compiler> Device<B, C> {
                 return Ok(false);
             }
             self.advance()?;
+            if !self.queue.unsent.is_empty() {
+                return Ok(false);
+            }
         }
         Ok(true)
     }
@@ -2075,14 +2157,16 @@ impl<B: Backend, C: Compiler> Device<B, C> {
     }
 
     /// Whether some connection's completion differs from the device's:
-    /// work is held, or completes on the late timeline.
+    /// work is held, or completes on the late timeline. Work the kernel
+    /// driver never saw is held too: only a poll submits it again.
     pub fn holds(&self) -> bool {
-        self.queue.in_flight.iter().any(|flight| {
-            matches!(
-                flight.track,
-                Track::Held | Track::Started(_) | Track::Late(_)
-            )
-        })
+        !self.queue.unsent.is_empty()
+            || self.queue.in_flight.iter().any(|flight| {
+                matches!(
+                    flight.track,
+                    Track::Held | Track::Started(_) | Track::Late(_)
+                )
+            })
     }
 
     /// The connections with command buffers held for an event, oldest
