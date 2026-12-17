@@ -371,7 +371,7 @@ pub(super) fn follows(
 
 /// EDID's extension tags: CTA-861 and DisplayID.
 const CTA_EXTENSION: u8 = 0x02;
-const DISPLAYID_EXTENSION: u8 = 0x70;
+pub(super) const DISPLAYID_EXTENSION: u8 = 0x70;
 /// A CTA data block's tag for an extended tag in its first byte, and for
 /// a vendor's block, whose first three bytes are its IEEE OUI, low byte
 /// first: HDMI's and the HDMI Forum's.
@@ -391,7 +391,7 @@ const DISPLAYID_UNREAD: [u8; 4] = [0x04, 0x05, 0x06, 0x23];
 const DISPLAYID_FORMULA: [u8; 2] = [0x24, 0x2a];
 /// DisplayID's type I and type VII detailed timing blocks, which Linux
 /// reads.
-const DISPLAYID_DETAILED: [u8; 2] = [0x03, 0x22];
+pub(super) const DISPLAYID_DETAILED: [u8; 2] = [0x03, 0x22];
 
 /// The timing blocks of `edid`'s extensions that Linux lists no mode from
 /// (`drm_edid.c`, `add_displayid_detailed_modes` and `add_cea_modes`): a
@@ -416,7 +416,7 @@ fn unread(edid: &[u8]) -> Vec<Unread> {
 /// revision and its bytes: a section header of four bytes after the
 /// extension's tag, then data blocks of a tag, a revision and a length.
 /// A block past the section ends the read, as Linux's iterator does.
-fn displayid_blocks(extension: &[u8], mut each: impl FnMut(u8, u8, &[u8])) {
+pub(super) fn displayid_blocks(extension: &[u8], mut each: impl FnMut(u8, u8, &[u8])) {
     let end = (5 + usize::from(extension[2])).min(extension.len() - 1);
     let mut at = 5;
     while at + 3 <= end {

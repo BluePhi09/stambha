@@ -61,6 +61,7 @@ use stela_contracts::{Refusal, refuse};
 mod listing;
 pub use listing::Listing;
 use listing::{Dark, Lost, Role};
+mod slowed;
 
 /// `_IOWR('d', number, T)`.
 const fn request<T>(number: u32) -> u32 {
@@ -100,6 +101,9 @@ const PRIME_FLAGS: u32 = 0o2_000_000 | 2;
 const CONNECTED: u32 = 1;
 /// `DRM_MODE_TYPE_PREFERRED`.
 const PREFERRED: u32 = 1 << 3;
+/// `DRM_MODE_TYPE_USERDEF`: a mode the user gave, which here marks the one
+/// [`slowed`] made, as no driver lists one without a `video=` argument.
+const USER_DEFINED: u32 = 1 << 5;
 /// `DRM_MODE_FLAG_INTERLACE`.
 const INTERLACED: u32 = 1 << 4;
 /// `DRM_MODE_OBJECT_CONNECTOR`.
@@ -803,7 +807,25 @@ pub fn detected<D: Drm>(drm: &mut D) -> Result<bool, Error> {
     Ok(false)
 }
 
+/// Connector `id`, probed anew. A connected built-in panel that lists no
+/// mode, though the driver read its EDID, gets the one [`slowed`] makes of
+/// that EDID; a panel with a mode of its own and an external monitor keep
+/// the driver's list.
 fn output<D: Drm>(drm: &mut D, id: u32) -> Result<Output, Error> {
+    let mut found = read_output(drm, id)?;
+    let port = Port {
+        kind: found.kind,
+        index: found.index,
+    };
+    if found.connected && found.modes.is_empty() && port.panel() {
+        let edid = edid(drm, id).ok().flatten();
+        found.modes.extend(edid.as_deref().and_then(slowed::mode));
+    }
+    Ok(found)
+}
+
+/// Connector `id` as its driver lists it, probed anew.
+fn read_output<D: Drm>(drm: &mut D, id: u32) -> Result<Output, Error> {
     for _ in 0..ENUMERATION_ATTEMPTS {
         let mut sized = Connector {
             id,
@@ -2233,6 +2255,15 @@ impl<D: Drm> Display<D> {
     /// The connectors that show the picture, the one that paces it first.
     pub fn ports(&self) -> impl Iterator<Item = Port> + '_ {
         self.heads.iter().map(|head| head.port)
+    }
+
+    /// The built-in panels that run a mode [`slowed`] made, as their driver
+    /// listed none, with its size and its refresh in millihertz.
+    pub fn slowed(&self) -> impl Iterator<Item = (Port, (u32, u32), u32)> + '_ {
+        self.heads
+            .iter()
+            .filter(|head| head.mode.kind & USER_DEFINED != 0)
+            .map(|head| (head.port, size_of_mode(&head.mode), refresh(&head.mode)))
     }
 
     /// The outputs that show the picture scaled into their native mode.
