@@ -700,6 +700,9 @@ pub struct Keeper<R: Radio> {
     /// A network a guest asked to join ([`Link::join_network`]) until its
     /// first outcome: one that fails gives the preferred place back.
     trial: Option<Trial>,
+    /// The network whose last SAE attempt failed: the next join of a
+    /// transition network takes its WPA2 side, and the one after SAE again.
+    sae_failed: Option<Vec<u8>>,
     /// How many listens for the chosen BSS's beacon followed the last scan
     /// ([`Keeper::choose`]).
     listens: u8,
@@ -825,6 +828,7 @@ impl<R: Radio> Keeper<R> {
             hold_until: None,
             chosen: None,
             trial: None,
+            sae_failed: None,
             listens: 0,
             held: false,
         }
@@ -1197,9 +1201,19 @@ impl<R: Radio> Keeper<R> {
     /// waits after `failures` attempts. One that resumed a cached PMKSA
     /// drops it, as `wpa_sm_aborted_cached` does, so the next runs SAE.
     fn failed(&mut self, now: u64, message: String) {
-        if let Some(bssid) = self.resuming.take() {
+        let resumed = self.resuming.take();
+        if let Some(bssid) = resumed {
             self.pmksa.retain(|entry| entry.bssid != bssid);
         }
+        let sae = resumed.is_none()
+            && match &self.state {
+                State::Authenticating(_) => true,
+                State::Joining(candidate) => candidate
+                    .security
+                    .is_some_and(|security| security.akm == Akm::Sae),
+                _ => false,
+            };
+        self.sae_failed = sae.then(|| self.network.ssid.clone());
         if let Some(trial) = &mut self.trial
             && trial.ssid == self.network.ssid
             && !core::mem::replace(&mut trial.retried, true)
@@ -1620,7 +1634,17 @@ impl<R: Radio> Keeper<R> {
                 }
                 continue;
             }
-            match Security::select_on(bss.channel.band, &bss.elements, passphrase) {
+            // An AP whose SAE failed may still take the passphrase by PSK,
+            // where it offers both.
+            let security = (passphrase
+                && self.sae_failed.as_deref() == Some(&self.candidates[index].0.ssid[..]))
+            .then(|| Security::select_on(bss.channel.band, &bss.elements, false).ok())
+            .flatten()
+            .map_or_else(
+                || Security::select_on(bss.channel.band, &bss.elements, passphrase),
+                Ok,
+            );
+            match security {
                 Ok(security) => {
                     if outranks_best(&best) {
                         best = Some((index, handle, bss, Some(security)));

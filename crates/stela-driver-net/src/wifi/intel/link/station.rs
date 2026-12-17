@@ -421,6 +421,17 @@ impl Client {
         }
     }
 
+    /// Name once why the station refused a frame.
+    fn refused_frame(&mut self, error: &station::Error) {
+        const REFUSED: &str = "a management frame the station refuses";
+        if !self.reported.contains(&REFUSED) {
+            self.reported.push(REFUSED);
+            self.events.push_back(keeper::Event::Notice(format!(
+                "iwlwifi unsupported: {REFUSED}: {error:?}"
+            )));
+        }
+    }
+
     fn command(&mut self, id: command::Id, bytes: Vec<u8>) {
         self.steps.push_back(Step::Command {
             id,
@@ -1067,10 +1078,7 @@ impl<Q: BootIo, B: BiosIo> Wifi<Q, B> {
                     // mac80211 drops a frame the station cannot use; the
                     // exchange it answers retries or times out.
                     Ok(normalized) => match self.frame(normalized, &observed.metadata(), now) {
-                        Err(Error::Station(_)) => {
-                            self.client
-                                .unsupported("a management frame the station refuses");
-                        }
+                        Err(Error::Station(error)) => self.client.refused_frame(&error),
                         result => result?,
                     },
                     Err(_) => self.client.unsupported("an MPDU the receive path refuses"),
