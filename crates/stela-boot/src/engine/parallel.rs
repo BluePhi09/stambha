@@ -386,8 +386,12 @@ impl Pe {
                 }
             }
             super::run::host_part("publish", pe, || hub.publish(pe, machine.counts()));
-            // Whether the boot processor's Linux step returns.
-            super::run::host_part("watchdog", pe, super::step_watchdog::look);
+            // Whether the boot processor's Linux step returns, and whether
+            // the boot PE comes back to its run loop at all.
+            super::run::host_part("watchdog", pe, || {
+                super::step_watchdog::look();
+                super::run::look_boot_pe(pe);
+            });
             crate::stop::rest_once_stopped();
             if machine.step_timing().is_some() {
                 super::run::host_part("profile", pe, || {

@@ -24,6 +24,7 @@ pub mod bluetooth_dsbr;
 pub mod bluetooth_target;
 pub mod boot_exit;
 pub mod boot_ident;
+pub mod boot_pe_watch;
 pub mod boot_progress;
 pub mod bounded_spin;
 pub mod bundle;
