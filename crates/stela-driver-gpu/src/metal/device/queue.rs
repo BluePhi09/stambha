@@ -1058,6 +1058,7 @@ impl<B: Backend, C: Compiler> Device<B, C> {
                     clear: attachment.clear,
                     store_action: attachment.store_action,
                     memoryless: attachment.memoryless,
+                    zeroed: attachment.zeroed,
                     averaged: attachment.averaged,
                     follows_depth: attachment.follows_depth,
                 })

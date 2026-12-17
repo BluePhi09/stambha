@@ -594,6 +594,24 @@ impl CommandBuffer {
         // What the pass's work may have written; the IOSurface planes'
         // conversions cover only that (`extended_planes`).
         let (drawn, draws_only) = drawn_area(&commands[state.begins[0]..], state.pass.extent);
+        // A pass that drew nothing leaves what Metal did not load as it
+        // was, as an Apple GPU does, rather than clear it
+        // ([`RenderingAttachment::zeroed`](crate::metal::pass::RenderingAttachment::zeroed)).
+        if drawn.is_empty() {
+            let pass = &mut state.pass;
+            for attachment in pass
+                .color
+                .iter_mut()
+                .flatten()
+                .chain(pass.depth.iter_mut())
+                .chain(pass.stencil.iter_mut())
+            {
+                if attachment.zeroed {
+                    attachment.load_op = AttachmentLoadOp::DontCare;
+                    attachment.zeroed = false;
+                }
+            }
+        }
         for (instance, &index) in state.begins.iter().enumerate() {
             commands[index] =
                 Command::BeginRendering(rendering(&state.pass, instance == 0, instance == last));

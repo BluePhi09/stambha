@@ -119,6 +119,10 @@ pub struct RenderingAttachment<T> {
     /// [`AttachmentInputs::follows_depth`], and Vulkan's rendering resolves
     /// none of it.
     pub follows_depth: bool,
+    /// Metal does not load it, so the pass clears it to what an Apple GPU
+    /// begins such an attachment from ([`apple_begin`]); a pass that draws
+    /// nothing leaves it as it was instead, as an Apple GPU does.
+    pub zeroed: bool,
 }
 
 /// What a fragment function's `[[color(n)]]` inputs read.
@@ -537,12 +541,25 @@ pub fn render_pass<T: Copy + Eq>(
                 || capabilities.framebuffer_reads,
             "rendering to 3D textures of this pixel format",
         )?;
-        let clear = match pixel_format::raw_clear(format, attachment.clear) {
+        // Core Animation draws rounded corners over a color attachment it
+        // does not load and leaves the rest of it as it began; Vulkan kept
+        // the memory's old contents, which showed as garbage outside the
+        // corners ([`apple_begin`]).
+        let dont_care = attachment.load_action == LoadAction::DontCare;
+        let wanted = if dont_care {
+            [0.0; 4]
+        } else {
+            apple_clear(format, attachment.clear)
+        };
+        let clear = match pixel_format::raw_clear(format, wanted) {
             Some(bits) if averaged => ClearValue::Uint([bits, 0, 0, 0]),
-            _ => clear_color(format.describe(), numeric, attachment.clear),
+            _ => clear_color(format.describe(), numeric, wanted),
         };
         let mut planned = pass.attachment(attachment, ImageAspects::COLOR, mode, clear)?;
         planned.averaged = averaged;
+        if dont_care {
+            apple_begin(&mut planned);
+        }
         color.push(Some(planned));
     }
 
@@ -569,15 +586,25 @@ pub fn render_pass<T: Copy + Eq>(
                     "depth resolve filter",
                 )?;
             }
+            let dont_care = attachment.load_action == LoadAction::DontCare;
             let clear = ClearValue::DepthStencil {
-                depth: attachment.clear as f32,
+                depth: if dont_care {
+                    APPLE_DEPTH
+                } else {
+                    attachment.clear as f32
+                },
                 stencil: 0,
             };
             ensure(
                 (0.0..=1.0).contains(&attachment.clear),
                 "clear depth is within [0, 1]",
             )?;
-            Some(pass.attachment(attachment, ImageAspects::DEPTH, depth_mode, clear)?)
+            let mut planned =
+                pass.attachment(attachment, ImageAspects::DEPTH, depth_mode, clear)?;
+            if dont_care {
+                apple_begin(&mut planned);
+            }
+            Some(planned)
         }
         None => None,
     };
@@ -607,12 +634,20 @@ pub fn render_pass<T: Copy + Eq>(
             } else {
                 ResolveModes::SAMPLE_ZERO
             };
+            let dont_care = attachment.load_action == LoadAction::DontCare;
             let clear = ClearValue::DepthStencil {
                 depth: 0.0,
-                stencil: attachment.clear,
+                stencil: if dont_care {
+                    APPLE_STENCIL
+                } else {
+                    attachment.clear
+                },
             };
             let mut planned = pass.attachment(attachment, ImageAspects::STENCIL, mode, clear)?;
             planned.follows_depth = follows_depth;
+            if dont_care {
+                apple_begin(&mut planned);
+            }
             Some(planned)
         }
         None => None,
@@ -791,6 +826,7 @@ impl Builder<'_> {
             (false, None) => None,
         };
         Ok(RenderingAttachment {
+            zeroed: false,
             view,
             resolve,
             load_op: match attachment.load_action {
@@ -880,6 +916,101 @@ impl Builder<'_> {
             [at_level(texture.width) as u32, at_level(height) as u32],
         ))
     }
+}
+
+/// The depth an Apple GPU begins an attachment Metal does not load from,
+/// whatever the texture held: the far plane (measured on an M4, memoryless
+/// and private alike, after a pass cleared it to 0.25).
+pub const APPLE_DEPTH: f32 = 1.0;
+/// The stencil it begins such an attachment from.
+pub const APPLE_STENCIL: u32 = 0;
+
+/// An attachment Metal does not load begins, on an Apple GPU, from its tile
+/// memory's initial values whatever the texture held: color zero,
+/// [`APPLE_DEPTH`] and [`APPLE_STENCIL`] (measured on an M4: a new,
+/// memoryless, or reused texture, even after a pass stored magenta in it).
+/// Vulkan keeps the memory's old contents, so the pass clears it to those,
+/// which "don't care" allows. A pass that draws nothing is the exception: an
+/// Apple GPU leaves the texture as it was, so its end reverts the clear
+/// ([`RenderingAttachment::zeroed`]).
+fn apple_begin<T>(planned: &mut RenderingAttachment<T>) {
+    planned.load_op = AttachmentLoadOp::Clear;
+    planned.zeroed = true;
+}
+
+/// Metal's clear color as an Apple GPU stores it in a normalized or half
+/// float attachment: rounded to the nearest code, halves away from zero
+/// (measured on an M4: 0.5 is 128 in 8 bits and 2 of 3 in 2 bits, where
+/// NVIDIA stored 127 and 1), so the clear Vulkan converts is that code
+/// exactly. Other formats keep the color.
+fn apple_clear(format: PixelFormat, clear: [f64; 4]) -> [f64; 4] {
+    use PixelFormat as P;
+    let bits: [u8; 4] = match format {
+        P::A8Unorm => [0, 0, 0, 8],
+        P::R8Unorm | P::R8Snorm => [8, 0, 0, 0],
+        P::Rg8Unorm | P::Rg8Snorm => [8, 8, 0, 0],
+        P::Rgba8Unorm | P::Rgba8Snorm | P::Bgra8Unorm => [8; 4],
+        // The hardware encodes sRGB's color; alpha stays linear.
+        P::R8UnormSrgb | P::Rgba8UnormSrgb | P::Bgra8UnormSrgb => [0, 0, 0, 8],
+        P::R16Unorm | P::R16Snorm => [16, 0, 0, 0],
+        P::Rg16Unorm | P::Rg16Snorm => [16, 16, 0, 0],
+        P::Rgba16Unorm | P::Rgba16Snorm => [16; 4],
+        P::B5G6R5Unorm => [5, 6, 5, 0],
+        P::A1Bgr5Unorm | P::Bgr5A1Unorm => [5, 5, 5, 1],
+        P::Abgr4Unorm => [4; 4],
+        P::Rgb10A2Unorm | P::Bgr10A2Unorm => [10, 10, 10, 2],
+        P::R16Float | P::Rg16Float | P::Rgba16Float => return clear.map(nearest_half),
+        _ => return clear,
+    };
+    let signed = matches!(
+        format,
+        P::R8Snorm | P::Rg8Snorm | P::Rgba8Snorm | P::R16Snorm | P::Rg16Snorm | P::Rgba16Snorm
+    );
+    let mut rounded = clear;
+    for (channel, &bits) in rounded.iter_mut().zip(&bits) {
+        // A NaN stays as Metal gave it.
+        if bits == 0 || channel.is_nan() {
+            continue;
+        }
+        // The GPU takes the color in single precision and scales it
+        // exactly: 0.9 is 0.89999998, which stores 229 in 8 bits, not 230.
+        let single = f64::from(*channel as f32);
+        let (max, clamped) = if signed {
+            (((1u32 << (bits - 1)) - 1) as f64, single.clamp(-1.0, 1.0))
+        } else {
+            (((1u32 << bits) - 1) as f64, single.clamp(0.0, 1.0))
+        };
+        let scaled = clamped * max;
+        let code = (scaled.abs() + 0.5) as u32 as f64;
+        *channel = if scaled < 0.0 { -code } else { code } / max;
+    }
+    rounded
+}
+
+/// `value` rounded to the nearest half-precision float, ties to even, as an
+/// Apple GPU clears a half float attachment (0.3 is 0x34cd, where NVIDIA
+/// truncated to 0x34cc). Past the half range it stays as it is.
+fn nearest_half(value: f64) -> f64 {
+    let single = value as f32;
+    let magnitude = single.abs();
+    if magnitude.is_nan() || magnitude > 65504.0 {
+        return value;
+    }
+    let rounded = if magnitude < 6.103_515_6e-5 {
+        // Subnormal halves are multiples of 2^-24; adding and removing 2^23
+        // rounds the scaled value to an integer, ties to even.
+        let scaled = magnitude * 16_777_216.0;
+        ((scaled + 8_388_608.0) - 8_388_608.0) / 16_777_216.0
+    } else {
+        let bits = magnitude.to_bits();
+        let bias = 0x0fff + ((bits >> 13) & 1);
+        f32::from_bits((bits + bias) & !0x1fff)
+    };
+    f64::from(if single.is_sign_negative() {
+        -rounded
+    } else {
+        rounded
+    })
 }
 
 pub const fn store_op(action: StoreAction) -> AttachmentStoreOp {
