@@ -68,6 +68,9 @@ impl BootLog {
         let (logs, headings, notes) = match &self.file {
             None => {
                 let (logs, notes) = scan_noted(&host::System)?;
+                for (_, log) in &logs {
+                    crate::report::note(Some(log.stream.clone()));
+                }
                 (logs, true, notes)
             }
             Some(file) if self.partition.is_none() && self.offset.is_none() => {

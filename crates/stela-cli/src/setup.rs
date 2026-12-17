@@ -93,6 +93,13 @@ mod wizard;
 pub(crate) use command::{Command, Global};
 pub(crate) use elevation::hold_window;
 pub(crate) use installed::NextBoot;
+/// Hands what this run writes to the user's cache back to them under sudo,
+/// as it is dropped.
+#[cfg(unix)]
+pub(crate) fn cache_handback() -> impl Drop {
+    ownership::Handback::start(&[cache_dir()])
+}
+
 pub(crate) use prepare::{cache_dir, download_dir, ensure_room};
 
 use crate::{efi, restore};
@@ -1258,7 +1265,13 @@ impl Request {
             MACOS_UPDATE_NOT_READY
         );
         match action {
-            Action::Create => return self.create(environment),
+            Action::Create => {
+                let (dry_run, text) = (self.dry_run, self.create(environment)?);
+                if !dry_run {
+                    crate::report::note(None);
+                }
+                return Ok(text);
+            }
             Action::Status => return doctor::status(environment, &self.usb, self.full),
             Action::Uninstall => return uninstall(environment, &self.usb, self.dry_run),
             _ => {}
@@ -1367,6 +1380,10 @@ impl Request {
                 }
                 if !dry_run {
                     doctor::end_device_skips(&esp, "stambha update")?;
+                    let log = fs::read(esp.join(crate::efi::BOOT_LOG)).ok();
+                    let log =
+                        log.and_then(|region| stela_runtime::pc::boot_log::read(&region).ok());
+                    crate::report::note(log.map(|log| log.stream));
                 }
                 Ok(text)
             }
