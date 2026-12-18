@@ -115,6 +115,7 @@ pub mod native_resources;
 pub mod network_link;
 #[cfg(target_arch = "x86_64")]
 pub mod nofault_read;
+pub mod nvme_power;
 pub mod opregion;
 pub mod options;
 pub mod options_files;

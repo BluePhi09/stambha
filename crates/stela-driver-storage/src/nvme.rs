@@ -37,7 +37,7 @@ use core::{
     sync::atomic::{Ordering, fence},
 };
 use owned::{Buffer, RegisterIo};
-pub use quirks::Quirks;
+pub use quirks::{Quirks, set_apst_off};
 use stela_driver_core::firmware::smbios::SystemIdentity;
 
 pub const CLASS: [u8; 3] = [0x01, 0x08, 0x02];
@@ -1020,7 +1020,8 @@ pub fn attach(
         errand: None,
         limits: Limits::default(),
         quirks: Quirks::for_device(function.vendor, function.device)
-            | Quirks::for_platform(function.vendor, function.device, platform),
+            | Quirks::for_platform(function.vendor, function.device, platform)
+            | Quirks::for_boot(),
     };
     start_after_stop(&mut controller, |_| {
         function.enable_bus_master()?;
