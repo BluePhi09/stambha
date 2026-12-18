@@ -117,6 +117,7 @@ pub mod network_link;
 pub mod nofault_read;
 pub mod opregion;
 pub mod options;
+pub mod options_files;
 pub mod page_window;
 pub mod paging_controls;
 pub mod paint;
