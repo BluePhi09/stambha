@@ -3,6 +3,7 @@
 
 use super::*;
 use stela_boot_core::beat_pace;
+use stela_boot_core::boot_pe_watch::Place;
 
 /// Exit kinds by `ExitKind` value, then native faults by cause
 /// (`step_timing::fault_slot`), then System exits at device sites, then the
@@ -1042,6 +1043,7 @@ pub(super) fn run<H: Host>(
         // The host's work between slices is no exit's time (`PES EXIT TIME`).
         host::outside_resume(slice_started);
         machine.observe_parallel_source(parallel::SourcePhase::SliceEnter);
+        mark_guest(machine);
         let stop = execute(machine, limit);
         machine.observe_parallel_source(parallel::SourcePhase::SliceExit);
         crate::stop::rest_once_stopped();
@@ -1054,6 +1056,7 @@ pub(super) fn run<H: Host>(
         // uses none of its translations, and another PE's maintenance
         // broadcast need not wait for it to end (it reads its mail first).
         let (waiting, quiet) = host_work(machine, "slice end", |machine| {
+            mark(Place::Reports);
             // One hold of the devices' lock, which every PE's device accesses
             // take, for everything they left for the reports. A PE whose access
             // waits on the host (a disk's MMIO) can hold it for milliseconds:
@@ -1068,6 +1071,7 @@ pub(super) fn run<H: Host>(
                 report_drained(machine, drained, boot_progress, service_now, tsc_hz);
             }
             service.parts.lap(ServiceParts::REPORTS, host::rdtsc());
+            mark(Place::Service);
             // A wait the limit or the host's inputs ended goes on like a slice.
             let waiting = matches!(stop, Stop::Waiting);
             // The boot PE holds no lock another PE spins on while it waits for
@@ -1087,6 +1091,7 @@ pub(super) fn run<H: Host>(
                 machine.exclude_host_time(|_| service::serve(true, true, &watch));
             }
             service.parts.lap(ServiceParts::SERVICE, host::rdtsc());
+            mark(Place::Pump);
             // The GPUs' work waits for a boot PE that holds no lock, as the
             // service does, for a bounded time (`gpu::pump_due`).
             super::gpu::interrupt_window();
@@ -1106,6 +1111,7 @@ pub(super) fn run<H: Host>(
                     super::gpu::pump();
                 }
                 service.parts.lap(ServiceParts::PUMP, host::rdtsc());
+                mark(Place::Display);
                 // An install's progress, and its screen while macOS draws
                 // nothing new, before the frames that may take it back.
                 if super::install_progress::active() {
@@ -1113,6 +1119,7 @@ pub(super) fn run<H: Host>(
                 }
                 super::display::flush(turn);
                 service.parts.lap(ServiceParts::DISPLAY, host::rdtsc());
+                mark(Place::Disks);
                 // A staged guest disk nobody else stepped lately: one step
                 // with guest code to run, more while idle. What it completed
                 // the home machine's next transfer takes.
@@ -1130,6 +1137,7 @@ pub(super) fn run<H: Host>(
                 }
                 service.parts.lap(ServiceParts::DISK, host::rdtsc());
             });
+            mark(Place::SliceRest);
             if service::shutdown_pending() {
                 let watch = machine.guest_watch();
                 machine.exclude_host_time(|_| service::serve(true, false, &watch));
@@ -1173,6 +1181,7 @@ pub(super) fn run<H: Host>(
                 ));
             }
             output::report_log_stores();
+            BOOT_PE.disarm();
             return panicked.unwrap_or(stop);
         }
         cursor.look(now);
@@ -1183,6 +1192,7 @@ pub(super) fn run<H: Host>(
         if heartbeat.stage.is_some() {
             // The beat's later reports, one bounded stage per boundary.
             let _periodic = output::periodic();
+            mark(Place::BeatStep);
             host_work(machine, "beat step", |machine| {
                 heartbeat.step(machine, tsc_hz)
             });
@@ -1200,6 +1210,7 @@ pub(super) fn run<H: Host>(
         ) {
             beat_pace::Due::Full => {
                 let _periodic = output::periodic();
+                mark(Place::Beat);
                 host_work(machine, "beat", |machine| {
                     heartbeat.beat(machine, &mut service, now, tsc_hz)
                 });
@@ -1207,6 +1218,7 @@ pub(super) fn run<H: Host>(
             }
             beat_pace::Due::Short => {
                 let _periodic = output::periodic();
+                mark(Place::Beat);
                 host_work(machine, "beat", |machine| {
                     heartbeat.short_beat(machine, now)
                 });
@@ -1331,6 +1343,47 @@ const LONG_STEP_MILLIS: u64 = 250;
 /// The long host steps of the boot, of every PE.
 static LONG_STEPS: stela_boot_core::service_watch::LongSteps =
     stela_boot_core::service_watch::LongSteps::new();
+
+/// Where the boot PE is in its run loop, which the other PEs look at
+/// ([`look_boot_pe`]): a boot PE that stops coming back to it leaves a
+/// screen that does not move and a log whose guest lines end with nothing
+/// that names where it stayed (`stela_boot_core::boot_pe_watch`).
+static BOOT_PE: stela_boot_core::boot_pe_watch::Watch =
+    stela_boot_core::boot_pe_watch::Watch::new();
+
+/// The boot PE enters `place`; a silence the other PEs reported in the
+/// place it leaves ended: `BOOT PE BACK`.
+fn mark(place: Place) {
+    if let Some(back) = BOOT_PE.mark(place, host::fresh_counter(), host::COUNTER_HZ) {
+        output::arguments(format_args!("{back}\n"));
+    }
+}
+
+/// The boot PE starts a slice of its guest's code where its guest stands.
+fn mark_guest<H: Host>(machine: &Machine<H, parallel::Board>) {
+    use stela_engine::machine::exception::DAIF_I;
+    let pstate = &machine.cpu.pstate;
+    if let Some(back) = BOOT_PE.mark_guest(
+        host::fresh_counter(),
+        host::COUNTER_HZ,
+        machine.cpu.pc,
+        pstate.el,
+        pstate.daif & DAIF_I != 0,
+    ) {
+        output::arguments(format_args!("{back}\n"));
+    }
+}
+
+/// Another PE `pe`, between two of its slices: whether the boot PE stayed
+/// in one place of its run loop for [`boot_pe_watch::SILENT_SECONDS`]
+/// (`BOOT PE SILENT`, once at each bound).
+///
+/// [`boot_pe_watch::SILENT_SECONDS`]: stela_boot_core::boot_pe_watch::SILENT_SECONDS
+pub(super) fn look_boot_pe(pe: usize) {
+    if let Some(silent) = BOOT_PE.look(host::fresh_counter(), host::COUNTER_HZ, pe) {
+        output::arguments(format_args!("{silent}\n"));
+    }
+}
 
 /// What the boot PE runs at a slice's end, for the GPUs' pump: `quiet` as
 /// for the service, else whether its IRQs are masked, as XNU's spinlocks
