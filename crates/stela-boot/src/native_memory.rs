@@ -82,6 +82,14 @@ const MT792X_LOW_DMA_PAGES: [usize; 5] = [16384, 8192, 4096, 2048, 1024];
 /// pool is absent and a 32-bit request the heap cannot meet fails as before.
 pub(crate) fn reserve_low_dma(mt792x: bool) -> crate::handoff::Region {
     use uefi::boot::{self, AllocateType, MemoryType};
+    // A boot that found no PCI devices still holds the storage pool's
+    // pages from the start: this pool takes that room instead.
+    if let Some(pages) = crate::storage::release_early_dma() {
+        crate::output::arguments(format_args!(
+            "PCI DMA early hold of {} KiB given back unused\n",
+            pages * PAGE / 1024
+        ));
+    }
     let sizes: &[usize] = if mt792x {
         &MT792X_LOW_DMA_PAGES
     } else {
