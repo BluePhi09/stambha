@@ -325,6 +325,8 @@ fn a_smaller_size_the_panel_lists_no_mode_of_is_scaled_into_its_native_mode() {
                 picture: (8, 6)
             })
         );
+        // Made, as a slowed panel's mode is, but not slowed.
+        assert_eq!(display.slowed().count(), 0);
         front = display.buffers[0].framebuffer;
     }
     let (set, framebuffer) = card.set.unwrap();
@@ -334,7 +336,7 @@ fn a_smaller_size_the_panel_lists_no_mode_of_is_scaled_into_its_native_mode() {
         (set.clock, set.timing_h, set.timing_v),
         (600, [9, 10, 100, 0], [7, 8, 100, 0])
     );
-    assert_eq!(set.kind, USERDEF);
+    assert_eq!(set.kind, USER_DEFINED);
     assert_eq!(&set.name[0][..4], b"4x3\0");
     assert_eq!(card.scalings, [(51, SCALE_ASPECT)]);
 

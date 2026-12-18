@@ -101,8 +101,10 @@ const PRIME_FLAGS: u32 = 0o2_000_000 | 2;
 const CONNECTED: u32 = 1;
 /// `DRM_MODE_TYPE_PREFERRED`.
 const PREFERRED: u32 = 1 << 3;
-/// `DRM_MODE_TYPE_USERDEF`: a mode the user gave, which here marks the one
-/// [`slowed`] made, as no driver lists one without a `video=` argument.
+/// `DRM_MODE_TYPE_USERDEF`: a mode the user gave, which no driver lists
+/// without a `video=` argument. It marks the modes made here: the one
+/// [`slowed`] makes of a panel's EDID, also [`PREFERRED`], and a
+/// `--display-size` mode [`scaled_mode`] makes in the native timing, not.
 const USER_DEFINED: u32 = 1 << 5;
 /// `DRM_MODE_FLAG_INTERLACE`.
 const INTERLACED: u32 = 1 << 4;
@@ -1152,9 +1154,6 @@ fn native(modes: &[ModeInfo]) -> Option<ModeInfo> {
         .copied()
 }
 
-/// `DRM_MODE_TYPE_USERDEF`: a mode made by the client, as `xrandr --newmode`.
-const USERDEF: u32 = 1 << 5;
-
 /// A mode of `size` in `native`'s timing, for an output whose scaler fills
 /// its native raster with a smaller picture ([`Wanted::Size`] of a size it
 /// lists no mode of): the native mode's clock, totals and syncs, so its
@@ -1178,7 +1177,7 @@ fn scaled_mode(native: &ModeInfo, size: (u32, u32)) -> Option<ModeInfo> {
     Some(ModeInfo {
         hdisplay: u16::try_from(size.0).ok()?,
         vdisplay: u16::try_from(size.1).ok()?,
-        kind: USERDEF,
+        kind: USER_DEFINED,
         name: words,
         ..*native
     })
@@ -1726,7 +1725,7 @@ impl<D: Drm> Display<D> {
                         // The mode made for this output is scaled.
                         let scaling = made
                             .filter(|&(output, _)| output == id)
-                            .filter(|_| run.is_some_and(|mode| mode.kind & USERDEF != 0))
+                            .filter(|_| run.is_some_and(|mode| mode.kind & USER_DEFINED != 0))
                             .map(|(_, scaling)| scaling);
                         (run.map(|mode| (mode, scaling)), Role::Gives, verdicts)
                     }
@@ -2328,11 +2327,14 @@ impl<D: Drm> Display<D> {
     }
 
     /// The built-in panels that run a mode [`slowed`] made, as their driver
-    /// listed none, with its size and its refresh in millihertz.
+    /// listed none, with its size and its refresh in millihertz. A
+    /// `--display-size` mode [`scaled_mode`] made is user-defined too, but
+    /// not preferred.
     pub fn slowed(&self) -> impl Iterator<Item = (Port, (u32, u32), u32)> + '_ {
+        const SLOWED: u32 = PREFERRED | USER_DEFINED;
         self.heads
             .iter()
-            .filter(|head| head.mode.kind & USER_DEFINED != 0)
+            .filter(|head| head.mode.kind & SLOWED == SLOWED)
             .map(|head| (head.port, size_of_mode(&head.mode), refresh(&head.mode)))
     }
 
