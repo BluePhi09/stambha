@@ -7,6 +7,7 @@ mod power;
 mod reconnect;
 mod scaling;
 mod scanout;
+mod slowed;
 
 fn mode(width: u16, height: u16, kind: u32) -> ModeInfo {
     ModeInfo {
