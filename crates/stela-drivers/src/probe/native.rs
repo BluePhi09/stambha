@@ -2322,7 +2322,8 @@ pub(super) unsafe fn vmd(
                 bar,
                 label,
                 quirks: nvme::Quirks::for_device(child.vendor, child.device)
-                    | nvme::Quirks::for_platform(child.vendor, child.device, platform),
+                    | nvme::Quirks::for_platform(child.vendor, child.device, platform)
+                    | nvme::Quirks::for_boot(),
             }),
             Err(error) => unclaimed.push((label, error)),
         }

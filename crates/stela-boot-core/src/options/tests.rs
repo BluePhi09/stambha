@@ -602,6 +602,16 @@ fn strict_gpu_families_round_trip_and_are_off_unless_written() {
 }
 
 #[test]
+fn nvme_apst_off_round_trips_and_is_off_unless_written() {
+    let plain = round_trip("--system");
+    assert!(!plain.nvme_apst_off);
+    assert!(!plain.to_string().contains(NVME_APST_OFF));
+    let kept = round_trip(&format!("--system {NVME_APST_OFF}"));
+    assert!(kept.nvme_apst_off);
+    assert!(kept.to_string().contains(NVME_APST_OFF));
+}
+
+#[test]
 fn intel_ccs_round_trips_and_is_off_unless_written() {
     let plain = round_trip("--system");
     assert!(!plain.intel_ccs);

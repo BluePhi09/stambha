@@ -3765,6 +3765,18 @@ fn start_devices(
                 crate::status::info(&stela_boot_core::work_status::foreground(reason));
             }
             crate::status::begin("Starting the PC's disks and USB devices");
+            // APST off on every NVMe disk where asked, or after a start whose
+            // log shows one fell off PCIe (`nvme_power`).
+            {
+                let fell =
+                    crate::stop_record::from_previous_boot(stela_boot_core::nvme_power::fell_off);
+                if let Some(line) =
+                    stela_boot_core::nvme_power::line(options.nvme_apst_off, fell.as_ref())
+                {
+                    output::arguments(format_args!("{line}"));
+                    stela_drivers::storage::nvme::set_apst_off(true);
+                }
+            }
             // Every admitted input is owned or a boot owner.
             // No probe callback can borrow this dispatcher stack on timeout.
             let owned_targets: Vec<_> = targets.iter().map(|target| (**target).clone()).collect();
@@ -3964,9 +3976,25 @@ fn start_devices(
             {
                 gpu::intel_guc::set_setting(options.i915_guc());
                 // `--intel-gpu-driver xe`: before the census, so every
-                // choice of a stack, the claim's among them, sees it.
+                // choice of a stack, the claim's among them, sees it. A start
+                // after one whose i915 probe never finished has xe drive the
+                // GPU too, as Linux binds xe where i915's probe fails, unless
+                // `--intel-gpu-driver` names a driver.
+                let choice = options.intel_gpu_driver();
+                let hung = crate::stop_record::from_previous_boot(
+                    stela_boot_core::intel_driver::hung_i915_probe,
+                );
+                if let Some(hung) = &hung {
+                    output::arguments(format_args!(
+                        "{}",
+                        stela_boot_core::intel_driver::fallback_line(choice, hung)
+                    ));
+                }
+                let after_hang =
+                    stela_boot_core::intel_driver::after_hung_probe(choice, hung.as_ref());
+                stela_boot_core::intel_driver::set_xe_after_hung_probe(after_hang);
                 stela_drivers::gpu::i915::set_xe_in_place(
-                    options.intel_gpu_driver() == stela_boot_core::intel_driver::Choice::Xe,
+                    choice == stela_boot_core::intel_driver::Choice::Xe || after_hang,
                 );
                 gpu::intel_guc::set_earlier(handoff.intel_guc_earlier);
             }

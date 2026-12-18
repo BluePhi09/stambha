@@ -797,8 +797,54 @@ fn menu(volume: &mut FileSystem, choices: &Choices, mut menu: Menu<'_>) -> Optio
 /// What to boot: the chosen entry's options, or `options` (`stela.cfg`).
 /// `held` is why the default boot can only wait for the setup restore, when
 /// it can. `pending` is the disk work decided so far, which the entries'
-/// disks are read with (`selection::ready`).
+/// disks are read with (`selection::ready`). The log names options written
+/// where they are not used ([`unread_options`]).
 pub fn choose(
+    volume: &mut FileSystem,
+    options: Vec<u8>,
+    held: Option<&str>,
+    pending: &Pending,
+) -> Chosen {
+    let stela_cfg = options.clone();
+    let chosen = choose_entry(volume, options, held, pending);
+    unread_options(volume, &stela_cfg, &chosen.options);
+    chosen
+}
+
+/// Say in the log which options are written where this start does not read
+/// them (`options_files`): a file under `\EFI\stela\` of a name Stambha
+/// does not read, and options of `stela.cfg` that the menu entry's own line
+/// in `choices.cfg`, which runs in its place, does not name.
+fn unread_options(volume: &mut FileSystem, stela_cfg: &[u8], chosen: &[u8]) {
+    use stela_boot_core::options_files;
+    let exists = |volume: &mut FileSystem, path: &str| {
+        CString16::try_from(path)
+            .map(PathBuf::from)
+            .is_ok_and(|path| matches!(volume.try_exists(&path), Ok(true)))
+    };
+    let choices = exists(volume, CHOICES_FILE);
+    for name in options_files::MISNAMED {
+        if exists(volume, &format!("\\EFI\\stela\\{name}")) {
+            output::arguments(format_args!(
+                "{}",
+                options_files::misnamed_line(name, choices)
+            ));
+        }
+    }
+    if choices
+        && stela_cfg != chosen
+        && let (Ok(stela_cfg), Ok(chosen)) = (
+            core::str::from_utf8(stela_cfg),
+            core::str::from_utf8(chosen),
+        )
+        && let Some(line) = options_files::left_out_line(stela_cfg, chosen)
+    {
+        output::arguments(format_args!("{line}"));
+    }
+}
+
+/// [`choose`]'s choice.
+fn choose_entry(
     volume: &mut FileSystem,
     options: Vec<u8>,
     held: Option<&str>,

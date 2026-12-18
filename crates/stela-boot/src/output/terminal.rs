@@ -150,6 +150,42 @@ unsafe fn image_offsets(stack: *const u64) -> impl Iterator<Item = u64> {
         .filter(move |&offset| offset < bytes)
 }
 
+/// The image offsets among the words of a stack from `start` to `end`, at
+/// most `most` of them, innermost first ([`image_offsets_between`]).
+pub(crate) struct Offsets(alloc::vec::Vec<u64>);
+
+impl core::fmt::Display for Offsets {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        if self.0.is_empty() {
+            return f.write_str("none");
+        }
+        for (index, offset) in self.0.iter().enumerate() {
+            write!(f, "{}{offset:#x}", if index == 0 { "" } else { " " })?;
+        }
+        Ok(())
+    }
+}
+
+/// The words of `start..end` that lie in this image, as offsets from its
+/// base, at most `most`, read no further than 64 KiB.
+///
+/// # Safety
+/// `start..end` is readable and 8-byte words from `start` on.
+pub(crate) unsafe fn image_offsets_between(start: usize, end: usize, most: usize) -> Offsets {
+    let (base, bytes) = image_extent();
+    let end = end.min(start.saturating_add(64 * 1024));
+    let words = end.saturating_sub(start) / 8;
+    let stack = start as *const u64;
+    Offsets(
+        (0..words)
+            // SAFETY: the caller's.
+            .map(|word| unsafe { stack.add(word).read() }.wrapping_sub(base))
+            .filter(|&offset| offset < bytes)
+            .take(most)
+            .collect(),
+    )
+}
+
 /// The first image offsets on a stack ([`print_stack_at`]'s), for a failure
 /// message: the screen and the boot log keep the message, not the port's
 /// detail.

@@ -2000,8 +2000,12 @@ pub unsafe fn open(
         }
         for readback in host.control_readbacks.iter() {
             output::arguments(format_args!(
-                "HOST HD AUDIO {location}: {readback:?}, gone on past as Linux's azx_init_pci \
-                 does\n"
+                "HOST HD AUDIO {location}: {readback:?}, gone on past as Linux's {} does\n",
+                if readback.offset == 0x48 {
+                    "hda_intel_init_chip (the clock gate around the link reset)"
+                } else {
+                    "azx_init_pci"
+                }
             ));
         }
         for codec in &host.codecs {
