@@ -1385,6 +1385,10 @@ const XHCI_DIED_AGAIN: &str = "xHCI: the controller stopped answering again afte
 const NO_WIFI_NETWORK: &str =
     "Wi-Fi adapter stays off: no network is chosen (press W at the boot menu to choose one)";
 
+/// Said when a MediaTek Wi-Fi function starts after the USB devices.
+const MEDIATEK_AFTER_USB: &str = "MediaTek Wi-Fi started after every USB controller's devices, \
+     so its chip's Bluetooth is found and loaded before the Wi-Fi claim resets the function";
+
 /// Said when an RTL8852CE's MAC was found powered on.
 const RTW89_WAS_ON: &str =
     "RTL8852CE: its MAC was left powered on; Stambha powered it off before taking the device over";
@@ -2446,6 +2450,9 @@ pub unsafe fn probe_observed(
     // Broadcom PCIe Bluetooth functions, attached once the scan has found
     // every bridge of their segment.
     let mut broadcom_bluetooth = Vec::new();
+    // MediaTek Wi-Fi functions, attached once every xHCI controller's
+    // devices are enumerated (below, after `xhci_started`).
+    let mut mediatek_wifi = Vec::new();
     let legacy_pci_writes = services.is_none_or(NativeServices::legacy_pci_writes);
     let mut ehci_hosts = Vec::new();
     let mut usb_handoff_failures = Vec::new();
@@ -2495,6 +2502,7 @@ pub unsafe fn probe_observed(
                 + ehci_hosts.len()
                 + usb_handoff_failures.len()
                 + broadcom_bluetooth.len()
+                + mediatek_wifi.len()
                 + usb4_hosts.len()
         }};
     }
@@ -2672,6 +2680,8 @@ pub unsafe fn probe_observed(
                     // Attached once the scan has found every bridge of the
                     // segment.
                     native::Kind::Bcm4377 => broadcom_bluetooth.push(address),
+                    // Attached once the xHCI controllers' devices are.
+                    native::Kind::MediatekWifi => mediatek_wifi.push(function),
                     native::Kind::Usb4 => {
                         if !software_usb4.contains(&address) {
                             usb4_hosts.push(address);
@@ -3077,6 +3087,53 @@ pub unsafe fn probe_observed(
             &mut start,
             &mut devices,
         );
+    }
+    // A MediaTek MT7921, MT7922 or MT7925 is a combo chip whose Bluetooth
+    // is a USB device. Its Wi-Fi claim resets the function and asks for its
+    // ownership, and its bring-up resets the WLAN subsystem; a Bluetooth
+    // enumerated after that never answered: on MiniSkoot32's RZ616
+    // (2026-12-16 to 12-17) its port failed Address Device or GET_DESCRIPTOR
+    // at each of the eight boots whose Wi-Fi start came first, and its
+    // firmware loaded at both whose USB came first, as on every other
+    // MediaTek PC's log, whose USB came first. Linux probes the two apart
+    // and resets neither function at probe. So the Wi-Fi starts after every
+    // xHCI controller's devices, its Bluetooth's firmware load among them.
+    for function in mediatek_wifi {
+        let address = function.address;
+        let Some(services) = services else {
+            devices
+                .failures
+                .push((address, Error::Native(ServiceError::Unavailable)));
+            continue;
+        };
+        crate::working(&alloc::format!("PCI {address}"));
+        // Named again, so a start that never ends is this function's.
+        if let Start::Skip(why) = observer.starting(&function.identity()) {
+            devices.unsupported.push((address, function.class, why));
+            continue;
+        }
+        devices
+            .warnings
+            .push((address, Warning::Message(MEDIATEK_AFTER_USB)));
+        let _start = DeviceStart::begin(address, handoff.clock, &mut abandoned);
+        // SAFETY: as in the scan: the caller grants `services`' contract,
+        // and nothing else claimed `function` since the scan set it aside.
+        unsafe {
+            attach_native(
+                native::Kind::MediatekWifi,
+                function,
+                services,
+                &NativeInputs {
+                    handoff,
+                    firmware,
+                    minimum: &minimum_result,
+                    wifi: wifi_inputs.as_ref(),
+                    bridges: &bridges,
+                    host_audio,
+                },
+                &mut devices,
+            )
+        };
     }
     devices.abandoned = abandoned;
     let companions_released = pci_scan_complete
