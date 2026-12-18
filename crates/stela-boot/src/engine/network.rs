@@ -1315,7 +1315,7 @@ fn station_address(link: &mut RootLink, who: &str) -> bool {
 /// macOS the same port and it keeps its settings for it.
 pub(super) fn unplugged_station(ecid: Option<u64>) -> Mac {
     let mixed = ecid
-        .unwrap_or(0x5374_616d_6268_61)
+        .unwrap_or(0x0053_7461_6d62_6861)
         .wrapping_mul(0x9e37_79b9_7f4a_7c15);
     let [.., a, b, c, d, e] = mixed.to_be_bytes().map(|byte| byte);
     Mac([0x02, a, b, c, d, e])
