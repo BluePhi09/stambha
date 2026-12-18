@@ -2657,13 +2657,18 @@ impl HostAcpi {
         match EcBacklight::find(&self.session) {
             Ok(Some(Found::Ec(backlight))) => {
                 output::arguments(format_args!(
-                    "HOST NVIDIA WMI-EC backlight {}: the EC is the brightness source, level {}                      of {}: as Linux's acpi_video_get_backlight_type picks nvidia_wmi_ec, it                      takes the brightness keys, and the GPUs' own backlights and ACPI video's                      _BCM are left alone\n",
+                    "HOST NVIDIA WMI-EC backlight {}: the EC is the brightness source, level {} \
+                     of {}: as Linux's acpi_video_get_backlight_type picks nvidia_wmi_ec, it \
+                     takes the brightness keys, and the GPUs' own backlights and ACPI video's \
+                     _BCM are left alone\n",
                     backlight.path, backlight.level, backlight.max
                 ));
                 *self.wmi_ec.borrow_mut() = Some(backlight);
             }
             Ok(Some(Found::NotEc { path, source })) => output::arguments(format_args!(
-                "HOST NVIDIA WMI-EC backlight {path}: the brightness source is {} ({source}),                  not the EC, so the panel's brightness is left to the GPU drivers or ACPI                  video\n",
+                "HOST NVIDIA WMI-EC backlight {path}: the brightness source is {} ({source}), \
+                 not the EC, so the panel's brightness is left to the GPU drivers or ACPI \
+                 video\n",
                 source_name(source)
             )),
             Ok(None) => {}

@@ -5201,7 +5201,8 @@ fn tell_parked(
         Ok(parked) => parked,
         Err(error) => {
             output::arguments(format_args!(
-                "GPU START PARKED after {waited_ms} ms waiting for {stage}: Linux's tasks could                  not be read: {error:?}\n"
+                "GPU START PARKED after {waited_ms} ms waiting for {stage}: Linux's tasks could \
+                 not be read: {error:?}\n"
             ));
             return;
         }
