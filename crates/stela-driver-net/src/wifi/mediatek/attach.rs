@@ -86,10 +86,26 @@ impl From<bootstrap::Error> for AttachError {
     }
 }
 
+/// What a refused ownership means and what clears it. On three testers'
+/// RZ616 (MT7922) the chip refused it, before and after its WLAN subsystem
+/// reset, at every boot that followed a restart which kept the PC powered
+/// (the reset register's 0x6, "software wrote 0x6 to port 0xcf9"), and gave
+/// it at every boot after a power-off or a cold start: klangfan's boots 7
+/// and 10 against 8 and 9 (2026-12-06), coolrangel's 1 against 4
+/// (2026-12-17), MiniSkoot32's eight warm boots against the one after a
+/// power-off (2026-12-16 and 12-17).
+pub const WARM_RESTART_REFUSAL: &str = "The chip refused the driver before and after a WLAN \
+     subsystem reset, as MediaTek Wi-Fi does after a restart that keeps the PC powered: shut \
+     the PC down, wait ten seconds and turn it on again (a desktop: switch the power supply off \
+     for that time), instead of restarting";
+
 impl fmt::Display for AttachError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Firmware(error) => write!(f, "{error}"),
+            Self::Bootstrap(
+                error @ bootstrap::Error::Control(control::Error::DriverOwnRefused { .. }),
+            ) => write!(f, "{error}. {WARM_RESTART_REFUSAL}"),
             Self::Bootstrap(error) => write!(f, "{error}"),
             Self::Link(error) => write!(f, "{error}"),
             Self::NoRegulatoryDatabase => f.write_str("MediaTek Wi-Fi: no regulatory database"),
@@ -679,6 +695,33 @@ mod tests {
             );
             assert_eq!(tries, 1);
         }
+    }
+
+    #[test]
+    fn a_refused_ownership_says_to_power_the_pc_off_and_keeps_its_registers() {
+        let refused = AttachError::Bootstrap(bootstrap::Error::Control(
+            control::Error::DriverOwnRefused {
+                before: control::OwnRefusal {
+                    lpctl: 4,
+                    misc: 1,
+                    aspm: false,
+                },
+                step: "driver own after the reset",
+                last: 4,
+            },
+        ));
+        let said = alloc::format!("{refused}");
+        assert!(said.starts_with(
+            "MediaTek bootstrap: Control(DriverOwnRefused { before: OwnRefusal { lpctl: 4, misc: 1"
+        ));
+        assert!(said.ends_with(WARM_RESTART_REFUSAL));
+        assert!(said.contains("shut the PC down"));
+        // Any other bootstrap failure is said as it was.
+        let other = AttachError::Bootstrap(bootstrap::Error::FirmwareStatus(1));
+        assert_eq!(
+            alloc::format!("{other}"),
+            "MediaTek bootstrap: FirmwareStatus(1)"
+        );
     }
 
     #[test]
