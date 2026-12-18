@@ -314,6 +314,7 @@ fn start(handoff: u64) -> Started {
         handoff.gpu_pages_held,
         handoff.heap.bytes,
     );
+    crate::native_memory::retain_arenas(handoff.gpu_arena_keep);
     // SAFETY: original private reservation held in the shared physmap, before
     // any remapper or AP has started.
     if let Err(error) = unsafe { crate::native_memory::initialize_amd_tables(handoff.amd_tables) } {

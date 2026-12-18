@@ -43,6 +43,9 @@ pub(super) struct EngineMemory {
     pub pages: u64,
     /// The plan holds Linux to `pages` (`host_memory::held_bound`).
     pub pages_held: bool,
+    /// The bytes of Linux's page arenas kept as arenas once made
+    /// (`host_memory::arena_keep`).
+    pub arena_keep: u64,
     pub native_resources: NativeResources,
     pub native_task_allocations: crate::native_smp::resources::TaskAllocations,
     pub stack: Region,
@@ -203,6 +206,15 @@ pub(super) fn reserve(
         },
     ));
     output::arguments(format_args!("HOST MEMORY gpu: {}\n", plan.describe(&sizes)));
+    output::arguments(format_args!(
+        "HOST MEMORY PROFILE {}\n",
+        stela_boot_core::host_memory::describe_profile(free, &sizes, plan)
+    ));
+    let arena_keep = stela_boot_core::host_memory::arena_keep(free, &sizes, gpu);
+    output::arguments(format_args!(
+        "HOST MEMORY ARENAS {}\n",
+        stela_boot_core::host_memory::describe_arena_keep(free, &sizes, gpu)
+    ));
     // The carve-out past what the bounds were measured beside counts too.
     let room = stela_boot_core::host_memory::gpu_room(&sizes, plan);
     if gpu.limits_pages() && room < stela_boot_core::host_memory::GPU_FLOOR {
@@ -295,6 +307,7 @@ pub(super) fn reserve(
         gpu: if gpu.limits_pages() { pages } else { 0 },
         pages,
         pages_held: held.is_some(),
+        arena_keep,
         native_resources,
         native_task_allocations,
         stack,

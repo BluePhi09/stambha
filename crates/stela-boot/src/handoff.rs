@@ -142,6 +142,9 @@ pub struct Handoff {
     pub(crate) gpu_pages: u64,
     /// The plan holds Linux to `gpu_pages` (`host_memory::held_bound`).
     pub(crate) gpu_pages_held: bool,
+    /// The bytes of Linux's page arenas kept as arenas once made
+    /// (`host_memory::arena_keep`, `NativeMemory::retain_arenas`).
+    pub(crate) gpu_arena_keep: u64,
     /// The display controllers the memory plan saw and the kinds it took
     /// for them, which the engine's census takes so that both select the
     /// same GPUs; `None` where no census ran.

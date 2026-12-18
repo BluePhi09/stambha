@@ -236,6 +236,13 @@ pub(crate) fn set_gpu_share(share: u64, pages: u64, held: bool, heap: u64) {
     stela_drivers::gpu::metal::device::share::set_probe(share_state);
 }
 
+/// Keeps `bytes` of Linux's page arenas as arenas once made
+/// (`host_memory::arena_keep`), which the boot log's `HOST MEMORY ARENAS`
+/// line names.
+pub(crate) fn retain_arenas(bytes: u64) {
+    SOURCE.retain_arenas(bytes as usize);
+}
+
 /// The bytes of the integrated GPU's share of RAM the loader planned, zero
 /// for a GPU with memory of its own.
 pub(crate) fn gpu_share() -> u64 {
