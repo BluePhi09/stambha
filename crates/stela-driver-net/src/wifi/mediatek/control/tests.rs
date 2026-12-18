@@ -758,3 +758,42 @@ fn a_register_that_keeps_a_value_the_write_did_not_set_is_a_fault() {
         })
     ));
 }
+
+/// MiniSkoot32's RZ616 read 0xdead0003 at MT_MDP_DCR0 once its firmware
+/// ran: the chip's bus pattern for a domain that is asleep, not a value
+/// the register kept. The error names it so, with the ownership and
+/// firmware state read just after; any other wrong value stays a readback
+/// fault.
+#[test]
+fn a_mac_register_that_reads_the_asleep_pattern_names_the_chip_state() {
+    let run = |value| {
+        let mut m = Model {
+            ignore_write: Some(0xf000),
+            ..Model::default()
+        };
+        m.registers.insert(0xf000, value);
+        m.registers.insert(0xe00f0, 3);
+        let mut c = setup(Chip::Mt7922, m);
+        block_on(c.driver_own(false)).unwrap();
+        c.disable_global_translation()
+    };
+    assert_eq!(
+        run(0xdead0003),
+        Err(Error::Asleep {
+            address: 0x820cd000,
+            actual: 0xdead0003,
+            lpctl: 0,
+            misc: 3,
+        })
+    );
+    assert_eq!(
+        run(1 << 19),
+        Err(Error::Readback {
+            address: 0x820cd000,
+            mask: 1 << 19,
+            expected: 0,
+            actual: 1 << 19,
+        })
+    );
+    assert_eq!(run(0), Ok(()));
+}
