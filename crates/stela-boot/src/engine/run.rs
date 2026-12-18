@@ -1260,7 +1260,14 @@ pub(super) fn host_work<H: Host, R>(
     // Out of its run loop, the PE stays reachable for guest work: a wake
     // with an interrupt for it kicks its core, and the shared count holds
     // for it a stall limit past that or its own timer's deadline.
+    let serving = SERVING_HOST.get(host::processor() as usize);
+    serving.inspect(|depth| {
+        depth.fetch_add(1, Ordering::Relaxed);
+    });
     let result = machine.serve_host(work);
+    serving.inspect(|depth| {
+        depth.fetch_sub(1, Ordering::Relaxed);
+    });
     let took = host::fresh_counter().wrapping_sub(started);
     named_step(part, machine.processor(), took);
     if LONG_STEPS.worth(took, host::COUNTER_HZ / 1000 * LONG_STEP_MILLIS) {
@@ -1274,6 +1281,19 @@ pub(super) fn host_work<H: Host, R>(
         ));
     }
     result
+}
+
+/// Each processor's [`host_work`] calls under way: work it serves while its
+/// PE stays reachable.
+static SERVING_HOST: [AtomicU32; 256] = [const { AtomicU32::new(0) }; 256];
+
+/// Whether this processor runs [`host_work`] now, where its PE stays
+/// reachable for guest work.
+#[cfg(feature = "nvk")]
+pub(super) fn serving_host() -> bool {
+    SERVING_HOST
+        .get(host::processor() as usize)
+        .is_some_and(|depth| depth.load(Ordering::Relaxed) != 0)
 }
 
 /// Host work between two slices that is no [`host_work`] call of its own,

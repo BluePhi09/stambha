@@ -68,6 +68,7 @@ use uefi::{
         media::{
             file::{Directory, File as _, FileAttribute, FileInfo, FileMode, RegularFile},
             fs::SimpleFileSystem,
+            partition::{GptPartitionType, MbrOsType, PartitionInfo},
         },
     },
 };
@@ -187,10 +188,9 @@ pub(super) fn bound(root: &mut Directory) -> Option<u64> {
         .find_map(|line| line.strip_prefix(BYTES_KEY)?.trim().parse().ok())
 }
 
-/// The GPT partition GUID of the volume on `handle`.
-pub(crate) fn partition(handle: uefi::Handle) -> Option<[u8; 16]> {
+fn volume_device_path(handle: uefi::Handle) -> Option<boot::ScopedProtocol<DevicePath>> {
     // SAFETY: the path is only read, while no driver changes this handle.
-    let path = unsafe {
+    unsafe {
         boot::open_protocol::<DevicePath>(
             boot::OpenProtocolParams {
                 handle,
@@ -200,7 +200,96 @@ pub(crate) fn partition(handle: uefi::Handle) -> Option<[u8; 16]> {
             boot::OpenProtocolAttributes::GetProtocol,
         )
     }
-    .ok()?;
+    .ok()
+}
+
+fn is_usb_volume(handle: uefi::Handle) -> bool {
+    let Some(path) = volume_device_path(handle) else {
+        return false;
+    };
+    path.node_iter().any(|node| {
+        matches!(
+            node.as_enum(),
+            Ok(DevicePathNodeEnum::MessagingUsb(_)
+                | DevicePathNodeEnum::MessagingUsbWwid(_)
+                | DevicePathNodeEnum::MessagingUsbClass(_))
+        )
+    })
+}
+
+/// Whether the volume on `handle` is an EFI system partition, as the
+/// firmware's partition information says (UEFI 2.7; `false` without it).
+fn is_system_volume(handle: uefi::Handle) -> bool {
+    // SAFETY: the information is only read, while no driver changes this
+    // handle.
+    let Ok(info) = (unsafe {
+        boot::open_protocol::<PartitionInfo>(
+            boot::OpenProtocolParams {
+                handle,
+                agent: boot::image_handle(),
+                controller: None,
+            },
+            boot::OpenProtocolAttributes::GetProtocol,
+        )
+    }) else {
+        return false;
+    };
+    info.is_system()
+        || info.gpt_partition_entry().is_some_and(|entry| {
+            let kind = entry.partition_type_guid;
+            kind == GptPartitionType::EFI_SYSTEM_PARTITION
+        })
+        || info.mbr_partition_record().is_some_and(|record| {
+            let kind = record.os_type;
+            kind == MbrOsType::UEFI_SYSTEM_PARTITION
+        })
+}
+
+/// Where a store's volume lies, for the store's line.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Medium {
+    /// Not on USB and no EFI system partition: the PC's own disk.
+    Internal,
+    /// On USB or an EFI system partition, in the firmware's order.
+    Other { usb: bool },
+}
+
+impl Medium {
+    fn of(handle: uefi::Handle) -> Self {
+        let usb = is_usb_volume(handle);
+        match usb || is_system_volume(handle) {
+            false => Self::Internal,
+            true => Self::Other { usb },
+        }
+    }
+
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Internal => "the PC's own disk",
+            Self::Other { usb: true } => "a USB disk",
+            Self::Other { usb: false } => "an EFI system partition",
+        }
+    }
+}
+
+/// Filesystem volume handles, those on the PC's own disks first, so an
+/// attached USB stick does not shadow a faster internal translation store
+/// (a 9-14 MB/s stick's record reads took 22-74 ms on average and up to
+/// 463 s). An EFI system partition is not moved ahead: it keeps the
+/// firmware's order among the rest, as before. With each, where it lies.
+pub(super) fn store_handles() -> Option<Vec<(uefi::Handle, Medium)>> {
+    let mut handles: Vec<_> = boot::find_handles::<SimpleFileSystem>()
+        .ok()?
+        .into_iter()
+        .map(|handle| (handle, Medium::of(handle)))
+        .collect();
+    handles.sort_by_key(|&(_, medium)| medium != Medium::Internal);
+    Some(handles)
+}
+
+/// The GPT partition GUID of the volume on `handle`.
+pub(crate) fn partition(handle: uefi::Handle) -> Option<[u8; 16]> {
+    let path = volume_device_path(handle)?;
     path.node_iter().find_map(|node| match node.as_enum() {
         Ok(DevicePathNodeEnum::MediaHardDrive(drive)) => match drive.partition_signature() {
             PartitionSignature::Guid(guid) => Some(guid.to_bytes()),
@@ -264,7 +353,7 @@ pub struct Opened {
 /// runs. `None` when no volume has a store.
 pub fn read(budget: u64, background: bool) -> Option<Opened> {
     let translator = translations::translator_id();
-    for handle in boot::find_handles::<SimpleFileSystem>().ok()? {
+    for (handle, medium) in store_handles()? {
         let Ok(mut volume) = boot::open_protocol_exclusive::<SimpleFileSystem>(handle) else {
             continue;
         };
@@ -370,6 +459,11 @@ pub fn read(budget: u64, background: bool) -> Option<Opened> {
                 preload.stopped,
             ));
         }
+        output::arguments(format_args!(
+            "TRANSLATIONS store on {}: the first volume with one, the PC's own disks looked at \
+             first\n",
+            medium.name()
+        ));
         output::arguments(format_args!(
             "TRANSLATIONS {path} bound={bound} budget={budget} limit={limit} records={records} \
              file={size} segments={} of {} lists={} pack={read} held={held} skipped={} \
@@ -1722,13 +1816,20 @@ pub fn install(region: &'static mut [u8]) -> Option<Guid> {
             match entry.kind {
                 SEGMENT if length != 0 => match parsed {
                     Ok(pack) => {
-                        filed.push(pack::Segment::at(pack, entry.offset));
                         let split = ahead
                             .take_if(|(ahead, _)| *ahead == index)
                             .and_then(|(_, bytes)| split_preload(bytes, &translator));
                         match split {
                             Some((resident, remainder)) => {
                                 preloaded = (resident.records(), resident.bytes());
+                                // If the whole segment fit in the boot preload,
+                                // give the writer the resident pack so merges
+                                // read it from RAM instead of the USB stick.
+                                if remainder.is_none() {
+                                    filed.push(pack::Segment::at(resident, entry.offset));
+                                } else {
+                                    filed.push(pack::Segment::at(pack, entry.offset));
+                                }
                                 segments.push(resident);
                                 offsets.push(entry.offset);
                                 if let Some(remainder) = remainder {
@@ -1737,6 +1838,7 @@ pub fn install(region: &'static mut [u8]) -> Option<Guid> {
                                 }
                             }
                             None => {
+                                filed.push(pack::Segment::at(pack, entry.offset));
                                 segments.push(pack);
                                 offsets.push(entry.offset);
                             }

@@ -1386,6 +1386,23 @@ fn perform_posted(gpu: &Installed, operation: Operation, code: u32) -> i64 {
 /// Calls withdrawn so far, for the report of the first
 /// [`WITHDRAWN_SHOWN`] and of each power of two after them.
 static WITHDRAWN: AtomicU64 = AtomicU64::new(0);
+/// Calls that waited on past [`posted_call::withdraw_ms`]
+/// ([`outwaits_hold`]), reported as [`WITHDRAWN`] is.
+static OUTWAITED: AtomicU64 = AtomicU64::new(0);
+
+/// Whether a posted call no task took by [`posted_call::withdraw_ms`]
+/// waits on to [`posted_call::HELD_CALL_MS`]: not a fence wait, which ends
+/// at its bound as a timeout; not one whose guest call is made again if it
+/// fails, which gives its processor back sooner that way; and only from a
+/// PE that stays reachable for the guest meanwhile, in a guest's GPU call
+/// or host work it serves. A withdrawn call failed with `ETIMEDOUT`, and
+/// any call type lost the device or stopped the boot: a fence query
+/// (anto003974's UHD 630), a `TIMESTAMP` read, a buffer's close.
+fn outwaits_hold(code: u32) -> bool {
+    posted_call::wait_timeout_offset(code).is_none()
+        && !super::gate::may_defer_for_wait()
+        && (super::gate::serving_guest_call() || crate::engine::run::serving_host())
+}
 /// How many withdrawn calls are each reported: the third of a boot was the
 /// submission whose refusal lost the device, and no line named it (stambha
 /// issue #147).
@@ -1408,6 +1425,30 @@ fn posted_wait(gpu: &Installed, request: &Request, code: u32) -> Option<i64> {
     let done = || request.done.load(Ordering::Acquire) != 0;
     let withdraw_at = posted.saturating_add(posted_call::withdraw_ms(code) * millis);
     wait(gpu, request, withdraw_at);
+    // A call that cannot be made again, from a PE that stays reachable,
+    // waits on through a hold of the boot processor by firmware rather
+    // than fail for it.
+    if !done() && outwaits_hold(code) {
+        let held_at = posted.saturating_add(posted_call::HELD_CALL_MS * millis);
+        spin(gpu, request, held_at);
+        let count = OUTWAITED.fetch_add(1, Ordering::Relaxed) + 1;
+        if count <= WITHDRAWN_SHOWN || count.is_power_of_two() {
+            output::arguments(format_args!(
+                "GPU call {code:#x} on PE {} found no task in {} ms and waited on, as its guest \
+                 call cannot be made again: {} after {} ms ({count} waited on)\n",
+                host::processor(),
+                posted_call::withdraw_ms(code),
+                if done() {
+                    "taken and done"
+                } else if request.claim.taken() {
+                    "taken, still running"
+                } else {
+                    "still untaken, withdrawn"
+                },
+                ms(),
+            ));
+        }
+    }
     if !done() {
         if request.withdrawable() && request.claim.withdraw() {
             // The call never ran: a guest call that can be made again is,
