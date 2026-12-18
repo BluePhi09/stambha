@@ -5130,6 +5130,7 @@ fn wait_for_child(
     let began_ns = time.now_ns().map_err(environment_error)?;
     let mut steps = 0u64;
     let mut reports = 0u64;
+    let mut parked_told = false;
     loop {
         // SAFETY: runtime is on its dispatcher after real physical return.
         unsafe { threads.dispatcher_step() }.map_err(Error::Threads)?;
@@ -5141,8 +5142,17 @@ fn wait_for_child(
         }
         let now = time.now_ns().map_err(environment_error)?;
         let waited_ms = output::millis_since(began);
+        // Where Linux's tasks wait, once the stage is long past its usual
+        // time and again when it is given up: before a PC that resets in the
+        // hang (cjcdzsc2007's Arrow Lake on battery, after 18-38 s) takes
+        // the answer with it. The report below stores the log.
+        if !parked_told && waited_ms >= PARKED_AFTER_SECONDS * 1000 {
+            parked_told = true;
+            tell_parked(runtime, stage, waited_ms);
+        }
         // The counter bounds the wait too, when Linux's clock stands still.
         if now >= deadline || waited_ms >= START_SECONDS * 1000 {
+            tell_parked(runtime, stage, waited_ms);
             super::storage::store_usb_log_in_gpu_start();
             // A probe left running is no longer the one a stop comes in.
             PROBING.try_with(|probing| *probing = None);
@@ -5159,6 +5169,57 @@ fn wait_for_child(
         }
         runtime.step_or_idle().map_err(environment_error)?;
         steps += 1;
+    }
+}
+
+/// How long a stage of the start waits before the log says where Linux's
+/// tasks wait ([`tell_parked`]): a GPU's probe takes 0.5-1 s on the PCs in
+/// the logs.
+const PARKED_AFTER_SECONDS: u64 = 4;
+
+/// Say where each of Linux's tasks that left its stack to wait waits: the
+/// words of its stack, from where it left it, that lie in this image,
+/// innermost first, which the build's symbols turn into the functions it
+/// waits in (a probe that waits for a completion, a lock or a firmware
+/// answer that never comes). Read between the dispatcher's steps, when no
+/// task runs.
+fn tell_parked(
+    runtime: Pin<&stela_drivers::platform::work::Runtime<SLOTS>>,
+    stage: &str,
+    waited_ms: u64,
+) {
+    const MOST: usize = 16;
+    let parked = match runtime.parked_stacks::<MOST>() {
+        Ok(parked) => parked,
+        Err(error) => {
+            output::arguments(format_args!(
+                "GPU START PARKED after {waited_ms} ms waiting for {stage}: Linux's tasks could                  not be read: {error:?}\n"
+            ));
+            return;
+        }
+    };
+    let mut told = 0;
+    for task in parked.iter().flatten() {
+        // SAFETY: the task's own stack, mapped for the boot, from the
+        // pointer it left at to its end; the task is stopped while the
+        // dispatcher reads it.
+        let offsets =
+            unsafe { output::image_offsets_between(task.stack_pointer, task.stack_end, 40) };
+        output::arguments(format_args!(
+            "GPU START PARKED after {waited_ms} ms waiting for {stage}: task {} ({}) sp={:#x}, \
+             image offsets on its stack, innermost first (symbolize with the build's symbols): \
+             {offsets}\n",
+            task.context_id,
+            if task.runnable { "woken" } else { "blocked" },
+            task.stack_pointer,
+        ));
+        told += 1;
+    }
+    if told == 0 {
+        output::arguments(format_args!(
+            "GPU START PARKED after {waited_ms} ms waiting for {stage}: no Linux task is waiting \
+             on its stack\n"
+        ));
     }
 }
 
