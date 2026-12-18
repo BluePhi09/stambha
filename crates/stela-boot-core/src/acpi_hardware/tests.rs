@@ -340,3 +340,15 @@ fn repeated_queries_are_logged_up_to_a_bound_of_each_kind() {
     }
     assert!(!ec.repeated(1));
 }
+
+#[test]
+fn a_query_that_holds_the_boot_processor_is_named_up_to_a_bound() {
+    let mut ec = EcGovernor::new(0);
+    assert!(!ec.held(HELD_MS - 1), "an ordinary query");
+    for _ in 0..LOGGED_HOLDS {
+        assert!(ec.held(1_001));
+    }
+    assert!(!ec.held(1_001));
+    let line = held_line(0x0b, 1_001, 1_000);
+    assert!(line.contains("_Q0B held the boot processor 1001 ms, 1000 ms of them in AML's Sleep"));
+}

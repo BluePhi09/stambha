@@ -6206,6 +6206,89 @@ fn an_unsignaled_oom_submission_fails_only_its_command_buffer() {
 }
 
 #[test]
+fn a_submission_the_kernel_driver_never_saw_goes_again_before_later_work() {
+    let mut device = device_on(MockBackend::new());
+    let event = device.new_event().unwrap();
+    let semaphore = device.event_semaphore(event).unwrap();
+    device.backend().submit_error = Some(Error::NotTaken);
+    let mut commands = device.new_command_buffer();
+    commands
+        .encode_signal_event(&mut device.resolver(), semaphore, 3)
+        .unwrap();
+    let first = device.commit_for(1, commands).unwrap();
+    assert!(!device.is_lost(), "nothing reached the GPU to lose");
+    assert!(device.backend().submissions.is_empty());
+    assert!(
+        device.holds(),
+        "each poll reaches the device, which retries"
+    );
+    assert_eq!(device.freeable(), first - 1, "what it reads stays");
+    assert_eq!(device.submit_failed_for(1), 0, "it did not fail");
+    // Still not taken: another connection's later work waits behind it.
+    device.backend().submit_error = Some(Error::NotTaken);
+    let second = device.commit_for(2, device.new_command_buffer()).unwrap();
+    assert!(device.backend().submissions.is_empty());
+    assert_eq!(device.wait_event(event, 3, 1), Ok(false), "both go now");
+    let last = |segments: &Vec<crate::metal::command_buffer::Segment>| {
+        *segments.last().unwrap().signals.last().unwrap()
+    };
+    let sent: Vec<u64> = device
+        .backend()
+        .submissions
+        .iter()
+        .map(|segments| last(segments).1)
+        .collect();
+    assert_eq!(sent, [first, second], "each once, in commit order");
+    assert!(device.backend().unpromised.is_empty());
+    device.backend().finish();
+    assert_eq!(device.poll(), Ok(second));
+    assert!(!device.holds());
+    assert_eq!(device.signaled_value(event), Ok(3));
+    assert_eq!(device.take_submit_failure(1, first), None, "it ran whole");
+}
+
+#[test]
+fn a_kernel_driver_that_takes_no_submission_loses_the_device_in_the_end() {
+    let mut device = device_on(MockBackend::new());
+    device.backend().submit_error = Some(Error::NotTaken);
+    device.commit_for(1, device.new_command_buffer()).unwrap();
+    let mut polls = 1;
+    loop {
+        device.backend().submit_error = Some(Error::NotTaken);
+        polls += 1;
+        match device.poll() {
+            Ok(_) => assert!(!device.is_lost() && polls < 100),
+            Err(error) => {
+                assert_eq!(error, Error::DeviceLost);
+                break;
+            }
+        }
+    }
+    assert!(device.is_lost());
+    // Longer than one call into the firmware's AML may hold the boot
+    // processor, at the 400 ms each try waits.
+    assert!(polls * 400 > 10_000, "{polls} tries");
+}
+
+#[test]
+fn a_submission_refused_when_it_goes_again_fails_only_its_command_buffer() {
+    let mut device = device_on(MockBackend::new());
+    device.backend().submit_error = Some(Error::NotTaken);
+    let first = device.commit_for(1, device.new_command_buffer()).unwrap();
+    device.backend().submit_error = Some(Error::OutOfMemory);
+    assert_eq!(device.poll(), Err(Error::OutOfMemory));
+    assert!(!device.is_lost());
+    assert_eq!(device.poll(), Ok(first), "its completion ends locally");
+    assert_eq!(
+        device.take_submit_failure(1, first),
+        Some(Error::OutOfMemory)
+    );
+    let next = device.commit_for(1, device.new_command_buffer()).unwrap();
+    device.backend().finish();
+    assert_eq!(device.poll(), Ok(next));
+}
+
+#[test]
 fn an_oom_after_earlier_segments_submitted_keeps_the_flight_pinned() {
     use EventStep::{Signal, Wait};
     let mut device = device_on(MockBackend::new());

@@ -141,6 +141,17 @@ pub fn stopped_line(bound_s: u32) -> String {
     )
 }
 
+/// The line of an EC query whose method held the boot processor `ms`
+/// milliseconds, `slept` of them in AML's Sleep, which spins there: no
+/// Linux task runs meanwhile, so the GPU's calls and USB wait for it
+/// (stambha issue #147).
+pub fn held_line(number: u8, ms: u64, slept: u64) -> String {
+    format!(
+        "HOST ACPI EC query {number:#04x}: _Q{number:02X} held the boot processor {ms} ms, \
+         {slept} ms of them in AML's Sleep; GPU calls waited for it\n"
+    )
+}
+
 /// The FADT's legacy fixed-hardware registers ACPI mode involves.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Registers {
@@ -399,6 +410,12 @@ pub const QUERIES_PER_WINDOW: u32 = 64;
 pub const EC_FAILURES: u32 = 3;
 /// The repeated EC queries a boot logs of each kind ([`EcGovernor::repeated`]).
 pub const LOGGED_REPEATS: u32 = 32;
+/// How long a query's method runs before it is named: half of what a GPU
+/// call waits for the boot processor before it is withdrawn
+/// ([`crate::posted_call::WITHDRAW_MS`]).
+pub const HELD_MS: u64 = crate::posted_call::WITHDRAW_MS / 2;
+/// How many of them are named in a boot.
+pub const LOGGED_HOLDS: u32 = 16;
 
 /// Whether one more EC query is taken now ([`EcGovernor::admit`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -425,6 +442,8 @@ pub struct EcGovernor {
     named: [u64; 4],
     /// The repeated queries logged: those that made no SMI, and the others.
     repeats: [u32; 2],
+    /// Long methods that got a line ([`Self::held`]).
+    holds: u32,
 }
 
 impl EcGovernor {
@@ -437,6 +456,7 @@ impl EcGovernor {
             stopped: false,
             named: [0; 4],
             repeats: [0; 2],
+            holds: 0,
         }
     }
 
@@ -489,6 +509,14 @@ impl EcGovernor {
         let first = self.named[word] & bit == 0;
         self.named[word] |= bit;
         first
+    }
+
+    /// Whether a query whose method ran `ms` gets [`held_line`]: the first
+    /// [`LOGGED_HOLDS`] that held the boot processor for [`HELD_MS`].
+    pub fn held(&mut self, ms: u64) -> bool {
+        let log = ms >= HELD_MS && self.holds < LOGGED_HOLDS;
+        self.holds += u32::from(log);
+        log
     }
 
     /// Whether a repeated query that made `smis` SMI writes gets a line:
