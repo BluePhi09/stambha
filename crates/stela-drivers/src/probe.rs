@@ -35,6 +35,7 @@ mod companion;
 pub mod d3cold;
 #[cfg(feature = "native-acpi")]
 pub mod gpu_methods;
+pub mod hand_back;
 #[cfg(feature = "native-acpi")]
 mod i2c;
 #[cfg(feature = "native-acpi")]
@@ -1387,6 +1388,10 @@ const XHCI_DIED_AGAIN: &str = "xHCI: the controller stopped answering again afte
 const NO_WIFI_NETWORK: &str =
     "Wi-Fi adapter stays off: no network is chosen (press W at the boot menu to choose one)";
 
+/// Said when a MediaTek Wi-Fi function starts after the USB devices.
+const MEDIATEK_AFTER_USB: &str = "MediaTek Wi-Fi started after every USB controller's devices, \
+     so its chip's Bluetooth is found and loaded before the Wi-Fi claim resets the function";
+
 /// Said when an RTL8852CE's MAC was found powered on.
 const RTW89_WAS_ON: &str =
     "RTL8852CE: its MAC was left powered on; Stambha powered it off before taking the device over";
@@ -1791,6 +1796,22 @@ impl Devices {
         );
         self.usb_storage.extend(settled.storage);
         self.usb_failures.extend(settled.failures);
+    }
+
+    /// The MediaTek Wi-Fi functions whose chip refused the driver before
+    /// and after its WLAN subsystem reset, which a restart that kept the PC
+    /// powered leaves (`mediatek::attach::WARM_RESTART_REFUSAL`).
+    pub fn wifi_ownership_refused(&self) -> impl Iterator<Item = Address> + '_ {
+        use net::wifi::mediatek::{attach::AttachError, bootstrap, control};
+        self.failures.iter().filter_map(|(address, error)| {
+            matches!(
+                error,
+                Error::MediatekWifi(AttachError::Bootstrap(bootstrap::Error::Control(
+                    control::Error::DriverOwnRefused { .. }
+                )))
+            )
+            .then_some(*address)
+        })
     }
 
     /// Failures from attempted native vendor initialization, USB and PCIe,
@@ -2448,6 +2469,9 @@ pub unsafe fn probe_observed(
     // Broadcom PCIe Bluetooth functions, attached once the scan has found
     // every bridge of their segment.
     let mut broadcom_bluetooth = Vec::new();
+    // MediaTek Wi-Fi functions, attached once every xHCI controller's
+    // devices are enumerated (below, after `xhci_started`).
+    let mut mediatek_wifi = Vec::new();
     let legacy_pci_writes = services.is_none_or(NativeServices::legacy_pci_writes);
     let mut ehci_hosts = Vec::new();
     let mut usb_handoff_failures = Vec::new();
@@ -2497,6 +2521,7 @@ pub unsafe fn probe_observed(
                 + ehci_hosts.len()
                 + usb_handoff_failures.len()
                 + broadcom_bluetooth.len()
+                + mediatek_wifi.len()
                 + usb4_hosts.len()
         }};
     }
@@ -2674,6 +2699,8 @@ pub unsafe fn probe_observed(
                     // Attached once the scan has found every bridge of the
                     // segment.
                     native::Kind::Bcm4377 => broadcom_bluetooth.push(address),
+                    // Attached once the xHCI controllers' devices are.
+                    native::Kind::MediatekWifi => mediatek_wifi.push(function),
                     native::Kind::Usb4 => {
                         if !software_usb4.contains(&address) {
                             usb4_hosts.push(address);
@@ -3079,6 +3106,53 @@ pub unsafe fn probe_observed(
             &mut start,
             &mut devices,
         );
+    }
+    // A MediaTek MT7921, MT7922 or MT7925 is a combo chip whose Bluetooth
+    // is a USB device. Its Wi-Fi claim resets the function and asks for its
+    // ownership, and its bring-up resets the WLAN subsystem; a Bluetooth
+    // enumerated after that never answered: on MiniSkoot32's RZ616
+    // (2026-12-16 to 12-17) its port failed Address Device or GET_DESCRIPTOR
+    // at each of the eight boots whose Wi-Fi start came first, and its
+    // firmware loaded at both whose USB came first, as on every other
+    // MediaTek PC's log, whose USB came first. Linux probes the two apart
+    // and resets neither function at probe. So the Wi-Fi starts after every
+    // xHCI controller's devices, its Bluetooth's firmware load among them.
+    for function in mediatek_wifi {
+        let address = function.address;
+        let Some(services) = services else {
+            devices
+                .failures
+                .push((address, Error::Native(ServiceError::Unavailable)));
+            continue;
+        };
+        crate::working(&alloc::format!("PCI {address}"));
+        // Named again, so a start that never ends is this function's.
+        if let Start::Skip(why) = observer.starting(&function.identity()) {
+            devices.unsupported.push((address, function.class, why));
+            continue;
+        }
+        devices
+            .warnings
+            .push((address, Warning::Message(MEDIATEK_AFTER_USB)));
+        let _start = DeviceStart::begin(address, handoff.clock, &mut abandoned);
+        // SAFETY: as in the scan: the caller grants `services`' contract,
+        // and nothing else claimed `function` since the scan set it aside.
+        unsafe {
+            attach_native(
+                native::Kind::MediatekWifi,
+                function,
+                services,
+                &NativeInputs {
+                    handoff,
+                    firmware,
+                    minimum: &minimum_result,
+                    wifi: wifi_inputs.as_ref(),
+                    bridges: &bridges,
+                    host_audio,
+                },
+                &mut devices,
+            )
+        };
     }
     devices.abandoned = abandoned;
     let companions_released = pci_scan_complete
@@ -3493,11 +3567,12 @@ unsafe fn attach_native(
             } {
                 Ok((native::Located { location, link }, quiesced)) => {
                     wifi_quiesced(devices, address, quiesced);
+                    hand_back::keep(location.clone(), link.hand_back);
                     if let Some(refusal) = link.own_refusal {
                         devices.warnings.push((
                             address,
                             Warning::Text(alloc::format!(
-                                "MediaTek Wi-Fi gave driver ownership only after a WLAN subsystem                                  reset (before it LPCTL {:#x}, CONN_ON_MISC {:#x}, ASPM {})",
+                                "MediaTek Wi-Fi gave driver ownership only after a WLAN subsystem reset (before it LPCTL {:#x}, CONN_ON_MISC {:#x}, ASPM {})",
                                 refusal.lpctl,
                                 refusal.misc,
                                 if refusal.aspm { "on" } else { "off" },

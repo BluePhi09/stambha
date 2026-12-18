@@ -212,7 +212,7 @@ impl Service {
 
     /// Store what the guest committed since the last service, the caller
     /// waiting: at the stop, before the PC restarts or turns off.
-    pub(super) fn stop(&mut self) {
+    pub(super) fn stop(&mut self, before: &str) {
         if let Some(nor) = self.nor.as_mut() {
             let repair = super::bundle_repair::change_pending();
             let (mut dirty, anchor, image) = self.devices.with(|devices| {
@@ -239,6 +239,9 @@ impl Service {
         // A host Bluetooth controller lent to the guest is shut down as
         // Linux closes one, so the next system finds it (its drop).
         drop(self.bluetooth.take());
+        // A running MediaTek Wi-Fi is handed back as Linux's shutdown
+        // hands it back, so the next system can own it.
+        super::storage::hand_back_wifi(before);
     }
 
     /// One service: its quick parts first, the restore's copy of what it
@@ -252,12 +255,12 @@ impl Service {
             match mode {
                 Shutdown::Forced => {
                     super::update::guest_stopped();
-                    self.stop();
+                    self.stop("power-off");
                     self.power.power_off();
                 }
                 Shutdown::Restart => {
                     super::update::guest_stopped();
-                    self.stop();
+                    self.stop("restart");
                     self.power.restart();
                 }
                 Shutdown::Orderly => self

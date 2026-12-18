@@ -2308,6 +2308,14 @@ pub unsafe fn open(
     for line in &network_account {
         output::arguments(format_args!("HOST NETWORK not started: {line}\n"));
     }
+    for address in devices.wifi_ownership_refused() {
+        output::arguments(format_args!(
+            "WIFI {address} refused the driver after a restart that kept the PC powered; a full \
+             power-off clears it: shut the PC down (not restart), wait ten seconds, turn it on\n"
+        ));
+        crate::status::warning(WIFI_NEEDS_POWER_OFF);
+    }
+    WIFI_ROOT.store(root, core::sync::atomic::Ordering::Release);
     let inputs = Inputs {
         devices: core::mem::take(&mut devices.inputs),
         root,
@@ -3017,4 +3025,59 @@ pub struct Opened {
 pub struct Inputs {
     pub devices: alloc::vec::Vec<InputDevice>,
     pub root: u64,
+}
+
+/// The screen's line for a MediaTek Wi-Fi chip that refused the driver
+/// after a warm restart (`stela_drivers::probe::Devices::wifi_ownership_refused`).
+const WIFI_NEEDS_POWER_OFF: &str = "Wi-Fi did not start: the chip needs a full power-off. Shut \
+     the PC down (not restart), wait ten seconds and turn it on again";
+
+/// The loader root the probe's devices are reached in, for the Wi-Fi
+/// hand-back at the stop ([`hand_back_wifi`]).
+static WIFI_ROOT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// Hand every running MediaTek Wi-Fi function back as Linux's
+/// `mt7921_pci_shutdown` and `mt7925_pci_shutdown` do before a reboot or
+/// power-off (driver own, WFDMA stopped, WLAN subsystem reset), so the next
+/// boot finds the chip as a cold start leaves it: an RZ616 left running
+/// through a restart that keeps the PC powered refused the driver at the
+/// next boot (klangfan's boots 9 and 10, 2026-12-06). `before` names the
+/// transition for the boot log.
+pub(super) fn hand_back_wifi(before: &str) {
+    let functions = stela_drivers::probe::hand_back::take();
+    if functions.is_empty() {
+        return;
+    }
+    let root = WIFI_ROOT.load(core::sync::atomic::Ordering::Acquire);
+    super::network::in_loader_root(root, || {
+        for (location, function) in functions {
+            let chip = alloc::format!("{:?}", function.chip()).to_uppercase();
+            // SAFETY: the stop runs last: the PC restarts or powers off
+            // next, the guest's network no longer runs, and nothing drives
+            // the function's registers or uses its station again.
+            match unsafe { function.run() } {
+                Ok(done) => {
+                    let said = |step: Result<(), _>, ok: &str| match step {
+                        Ok(()) => alloc::string::String::from(ok),
+                        Err(error) => alloc::format!("{ok} failed ({error:?})"),
+                    };
+                    let owned = match done.owned {
+                        Ok(requests) => alloc::format!("driver own after {requests} request(s)"),
+                        Err(error) => alloc::format!("driver own failed ({error:?})"),
+                    };
+                    output::arguments(format_args!(
+                        "WIFI {chip} {location} handed back before {before}, as Linux's shutdown \
+                         does: {owned}, {}, {}{}\n",
+                        said(done.dma, "DMA stopped"),
+                        said(done.reset, "WLAN subsystem reset"),
+                        if done.complete() { "" } else { " (incomplete)" },
+                    ));
+                }
+                Err(error) => output::arguments(format_args!(
+                    "WIFI {chip} {location} not handed back before {before}: {error}\n"
+                )),
+            }
+        }
+    });
+    output::flush_log();
 }

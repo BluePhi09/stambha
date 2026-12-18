@@ -69,6 +69,65 @@ impl<I: BarIo> Control<I> {
         }
         unreachable!("the final failed observation returns above")
     }
+
+    /// Linux's `mt7921_pci_shutdown` and `mt7925_pci_shutdown`, which run
+    /// `remove` before every reboot and power-off: `__mt792x_mcu_drv_pmctrl`
+    /// (the driver owns the chip), `mt792x_dma_cleanup` (WFDMA stopped, its
+    /// logic reset) and `mt792x_wfsys_reset` (the WLAN subsystem, its
+    /// firmware with it, reset), so the next system finds the chip as a
+    /// cold start leaves it rather than with this boot's firmware running.
+    /// Each step is tried even when an earlier one failed, as `remove`
+    /// ignores their results; the first failure is returned with what did
+    /// run.
+    ///
+    /// # Safety
+    /// Nothing uses the controller's rings, engine or firmware again: the
+    /// PC restarts or powers off next.
+    pub(in crate::wifi::mediatek) async unsafe fn hand_back(&mut self, aspm: bool) -> HandedBack {
+        // A failed step poisons the control; the next one still runs.
+        let unpoison = |control: &mut Self| control.poisoned = false;
+        let owned = self
+            .request_driver_own(aspm)
+            .await
+            .map(|owned| owned.attempts);
+        self.driver_owned = owned.is_ok();
+        unpoison(self);
+        let dma = if self.driver_owned {
+            let stopped = self.stop_dma(true).await.map(|_| ());
+            unpoison(self);
+            stopped
+        } else {
+            Err(Error::NotDriverOwned)
+        };
+        let wfsys = if self.registers.chip() == Chip::Mt7925 {
+            WFSYS
+        } else {
+            WFSYS_MT7921
+        };
+        let reset = self.reset_wfsys(wfsys).await.map(|_| ());
+        // The chip is left to its firmware's reset state, owned by none of
+        // this boot's paths.
+        self.driver_owned = false;
+        self.dma_stopped = false;
+        self.poisoned = true;
+        HandedBack { owned, dma, reset }
+    }
+}
+
+/// What [`Control::hand_back`] did: how many requests ownership took, and
+/// whether WFDMA stopped and the WLAN subsystem reset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HandedBack {
+    pub owned: Result<u8, Error>,
+    pub dma: Result<(), Error>,
+    pub reset: Result<(), Error>,
+}
+
+impl HandedBack {
+    /// Every step done.
+    pub fn complete(&self) -> bool {
+        self.owned.is_ok() && self.dma.is_ok() && self.reset.is_ok()
+    }
 }
 
 #[cfg(test)]

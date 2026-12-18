@@ -180,12 +180,7 @@ impl<I: BarIo> Control<I> {
             }
             let value = self.read_control(mdp)?;
             if value & (1 << 19) != 0 {
-                return Err(Error::Readback {
-                    address: mdp,
-                    mask: 1 << 19,
-                    expected: 0,
-                    actual: value,
-                });
+                return Err(self.readback_error(mdp, 1 << 19, 0, value));
             }
             Ok(MacInitialized {
                 global_format: Observation {
@@ -214,12 +209,7 @@ impl<I: BarIo> Control<I> {
             self.mac_modify(address, 1 << 19, 0)?;
             let actual = self.read_control(address)?;
             if actual & (1 << 19) != 0 {
-                return Err(Error::Readback {
-                    address,
-                    mask: 1 << 19,
-                    expected: 0,
-                    actual,
-                });
+                return Err(self.readback_error(address, 1 << 19, 0, actual));
             }
             Ok(())
         })();

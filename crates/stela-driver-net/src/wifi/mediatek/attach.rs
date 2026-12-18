@@ -86,10 +86,26 @@ impl From<bootstrap::Error> for AttachError {
     }
 }
 
+/// What a refused ownership means and what clears it. On three testers'
+/// RZ616 (MT7922) the chip refused it, before and after its WLAN subsystem
+/// reset, at every boot that followed a restart which kept the PC powered
+/// (the reset register's 0x6, "software wrote 0x6 to port 0xcf9"), and gave
+/// it at every boot after a power-off or a cold start: klangfan's boots 7
+/// and 10 against 8 and 9 (2026-12-06), coolrangel's 1 against 4
+/// (2026-12-17), MiniSkoot32's eight warm boots against the one after a
+/// power-off (2026-12-16 and 12-17).
+pub const WARM_RESTART_REFUSAL: &str = "The chip refused the driver before and after a WLAN \
+     subsystem reset, as MediaTek Wi-Fi does after a restart that keeps the PC powered: shut \
+     the PC down, wait ten seconds and turn it on again (a desktop: switch the power supply off \
+     for that time), instead of restarting";
+
 impl fmt::Display for AttachError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Firmware(error) => write!(f, "{error}"),
+            Self::Bootstrap(
+                error @ bootstrap::Error::Control(control::Error::DriverOwnRefused { .. }),
+            ) => write!(f, "{error}. {WARM_RESTART_REFUSAL}"),
             Self::Bootstrap(error) => write!(f, "{error}"),
             Self::Link(error) => write!(f, "{error}"),
             Self::NoRegulatoryDatabase => f.write_str("MediaTek Wi-Fi: no regulatory database"),
@@ -116,6 +132,50 @@ pub struct Attached<C: 'static> {
     /// What the chip read when it gave the driver ownership only after a
     /// WLAN subsystem reset.
     pub own_refusal: Option<control::OwnRefusal>,
+    /// The function's hand-back before a restart or power-off.
+    pub hand_back: HandBack,
+}
+
+/// What hands a running function back before the PC restarts or powers
+/// off, as Linux's `mt7921_pci_shutdown` and `mt7925_pci_shutdown` do
+/// ([`control::Control::hand_back`]): the function's BAR0 window and the
+/// owner that keeps it mapped.
+pub struct HandBack {
+    chip: Chip,
+    base: NonNull<u8>,
+    bytes: usize,
+    owner: Arc<dyn Any>,
+    clock: Clock,
+    aspm: bool,
+}
+
+impl HandBack {
+    /// The chip the function is.
+    pub fn chip(&self) -> Chip {
+        self.chip
+    }
+
+    /// Hand the function back.
+    ///
+    /// # Safety
+    /// The PC restarts or powers off next: nothing uses the function's
+    /// station, rings, engine or firmware again, and no other path drives
+    /// its registers meanwhile.
+    pub unsafe fn run(&self) -> Result<control::HandedBack, String> {
+        // SAFETY: `attach`'s contract: the window is this function's
+        // exclusively claimed, uncached BAR0, kept by `owner`.
+        let io = unsafe { MmioBar::from_owned_window(self.base, self.bytes, self.owner.clone()) }
+            .map_err(|error| format!("{error:?}"))?;
+        // SAFETY: the chip comes from the function's own PCI IDs; `run`'s
+        // contract leaves no other user of its registers.
+        let registers = unsafe { super::registers::Registers::new(self.chip, io) };
+        // SAFETY: the clock was calibrated for the attach on this machine;
+        // `run`'s contract makes these registers this control's alone.
+        let mut control = unsafe { control::Control::new(registers, self.clock) }
+            .map_err(|error| format!("{error:?}"))?;
+        // SAFETY: `run`'s contract: nothing uses the controller again.
+        Ok(block_on(unsafe { control.hand_back(self.aspm) }))
+    }
 }
 
 /// `mt76_eeprom_override`: the firmware's station address when it is a
@@ -476,9 +536,9 @@ pub unsafe fn attach<C: 'static>(
     inputs: Inputs,
 ) -> Result<Attached<C>, AttachError> {
     // MT7920 (0x7920) has no Chip and stays refused.
-    if pci.chip().is_none() {
+    let Some(identity_chip) = pci.chip() else {
         return Err(AttachError::UnsupportedChip(pci));
-    }
+    };
     let alpha2 = inputs.network.country.unwrap_or(*b"00");
     let country = inputs
         .database
@@ -507,6 +567,14 @@ pub unsafe fn attach<C: 'static>(
     // to completion.
     let up = block_on(hardware.bring_up(None))?;
     let own_refusal = hardware.own_refusal;
+    let hand_back = HandBack {
+        chip: identity_chip,
+        base,
+        bytes,
+        owner: hardware.resource.clone(),
+        clock: inputs.clock,
+        aspm: inputs.aspm,
+    };
     Ok(Attached {
         station: Station::new(
             up.link,
@@ -520,6 +588,7 @@ pub unsafe fn attach<C: 'static>(
         firmware_domain_unused: up.firmware_domain_unused,
         random_address: up.random_address,
         own_refusal,
+        hand_back,
     })
 }
 
@@ -679,6 +748,33 @@ mod tests {
             );
             assert_eq!(tries, 1);
         }
+    }
+
+    #[test]
+    fn a_refused_ownership_says_to_power_the_pc_off_and_keeps_its_registers() {
+        let refused = AttachError::Bootstrap(bootstrap::Error::Control(
+            control::Error::DriverOwnRefused {
+                before: control::OwnRefusal {
+                    lpctl: 4,
+                    misc: 1,
+                    aspm: false,
+                },
+                step: "driver own after the reset",
+                last: 4,
+            },
+        ));
+        let said = alloc::format!("{refused}");
+        assert!(said.starts_with(
+            "MediaTek bootstrap: Control(DriverOwnRefused { before: OwnRefusal { lpctl: 4, misc: 1"
+        ));
+        assert!(said.ends_with(WARM_RESTART_REFUSAL));
+        assert!(said.contains("shut the PC down"));
+        // Any other bootstrap failure is said as it was.
+        let other = AttachError::Bootstrap(bootstrap::Error::FirmwareStatus(1));
+        assert_eq!(
+            alloc::format!("{other}"),
+            "MediaTek bootstrap: FirmwareStatus(1)"
+        );
     }
 
     #[test]

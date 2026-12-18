@@ -9,6 +9,7 @@ use super::{
 use stela_driver_base::stepped::until;
 
 mod cold_start;
+pub use cold_start::HandedBack;
 pub mod dma;
 pub mod mac;
 
@@ -84,6 +85,19 @@ pub enum Error {
         before: OwnRefusal,
         step: &'static str,
         last: u32,
+    },
+    /// A MAC register read the 0xdead.... pattern the chip's bus gives for
+    /// a domain that is asleep or off, where a value of the register was
+    /// expected: what MT_CONN_ON_LPCTL (bit 2 set: the firmware, not the
+    /// driver, owns the chip) and MT_CONN_ON_MISC (3: the firmware runs)
+    /// read just after. MiniSkoot32's RZ616 read 0xdead0003 at
+    /// MT_MDP_DCR0 after its firmware download, the one boot it gave the
+    /// driver ownership (2026-12-17, after a power-off).
+    Asleep {
+        address: u32,
+        actual: u32,
+        lpctl: u32,
+        misc: u32,
     },
     Poisoned,
     /// A timing the MAC's registers cannot hold, or a chip whose firmware
@@ -192,6 +206,35 @@ impl<I: BarIo> Control<I> {
             return Err(Error::Unavailable { address });
         }
         Ok(value)
+    }
+    /// The error for `address` reading `actual` where `mask` should have
+    /// read `expected`: [`Error::Asleep`], with the ownership and firmware
+    /// state read now, when `actual` is the bus's 0xdead.... pattern, else
+    /// [`Error::Readback`].
+    pub(in crate::wifi::mediatek) fn readback_error(
+        &mut self,
+        address: u32,
+        mask: u32,
+        expected: u32,
+        actual: u32,
+    ) -> Error {
+        if actual >> 16 != 0xdead {
+            return Error::Readback {
+                address,
+                mask,
+                expected,
+                actual,
+            };
+        }
+        let mut state = |register| self.registers.read32(register).unwrap_or(u32::MAX);
+        let lpctl = state(MT_CONN_ON_LPCTL);
+        let misc = state(MT_CONN_ON_MISC);
+        Error::Asleep {
+            address,
+            actual,
+            lpctl,
+            misc,
+        }
     }
     fn modify(&mut self, address: u32, mask: u32, value: u32) -> Result<(), Error> {
         let old = self.read_control(address)?;
