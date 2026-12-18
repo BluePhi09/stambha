@@ -532,9 +532,30 @@ impl Controller {
             return;
         }
         if self.recovery.is_some() {
-            if let Err(error) = self.recover() {
-                self.poison(error);
-                self.fail_all();
+            match self.recover() {
+                Err(error) => {
+                    parts::note(parts::Recovery::Failed {
+                        status: match error {
+                            BlockError::Device { status } => status,
+                            _ => u32::MAX,
+                        },
+                    });
+                    self.poison(error);
+                    self.fail_all();
+                }
+                // The attach's own bring-up ends here too, at its first
+                // scan; a reset's ends at a later one.
+                Ok(()) if self.recovery.is_none() && self.scans > 1 => {
+                    let commands = self
+                        .tags
+                        .iter()
+                        .filter(|tag| matches!(tag, Tag::Running { .. }))
+                        .count();
+                    parts::note(parts::Recovery::Restarted {
+                        commands: commands as u32,
+                    });
+                }
+                Ok(()) => {}
             }
             return;
         }
@@ -602,10 +623,21 @@ impl Controller {
         while expired != 0 {
             let tag = expired.trailing_zeros() as usize;
             expired &= expired - 1;
-            let Tag::Running { id, aborted, .. } = &self.tags[tag] else {
+            let Tag::Running {
+                id,
+                aborted,
+                command,
+                ..
+            } = &self.tags[tag]
+            else {
                 unreachable!();
             };
             if *aborted {
+                let (opcode, _) = described(command);
+                parts::note(parts::Recovery::AbortUnanswered {
+                    opcode,
+                    status: self.registers.read32(STATUS).unwrap_or(REMOVED),
+                });
                 self.reset();
                 return;
             }
@@ -810,7 +842,17 @@ impl Controller {
     /// and give it another, unless the controller is fatally failed, which
     /// is reset at once (`false`).
     pub(super) fn abort(&mut self, tag: usize, id: u16) -> Result<bool, BlockError> {
-        match self.registers.read32(STATUS)? {
+        let status = self.registers.read32(STATUS)?;
+        if let Tag::Running { command, .. } = &self.tags[tag] {
+            let (opcode, lba) = described(command);
+            parts::note(parts::Recovery::TimedOut {
+                opcode,
+                lba,
+                status,
+                aborted: status != REMOVED && status & FATAL == 0,
+            });
+        }
+        match status {
             REMOVED => return Err(removed()),
             status if status & FATAL != 0 => return Ok(false),
             _ => {}
@@ -820,7 +862,7 @@ impl Controller {
         command[10] = u32::from(id) << 16 | u32::from(self.io.id);
         let abort = self.publish(false, command, Data::None)?;
         self.aborts.push(abort);
-        let renewed = self.deadline(self.command_timeout_us)?;
+        let renewed = self.deadline(self.command_timeout_us.min(ABORT_TIMEOUT_US))?;
         if let Tag::Running {
             deadline, aborted, ..
         } = &mut self.tags[tag]
@@ -855,6 +897,20 @@ fn deallocate_ranges(extents: &[crate::block::Extent]) -> Result<u32, BlockError
         _ => Err(BlockError::Unsupported(
             "an NVMe Deallocate holds 1 to 256 ranges",
         )),
+    }
+}
+
+/// The NVM opcode and first block of `command`, for a recovery note.
+fn described(command: &Command) -> (u8, u64) {
+    match command {
+        Command::Read { lba, .. } => (IO_READ, *lba),
+        Command::Write { lba, .. } => (IO_WRITE, *lba),
+        Command::Flush => (IO_FLUSH, 0),
+        Command::Discard { extents } => (
+            IO_DATASET_MANAGEMENT,
+            extents.first().map_or(0, |extent| extent.lba),
+        ),
+        Command::WriteZeroes { lba, .. } => (IO_WRITE_ZEROES, *lba),
     }
 }
 
