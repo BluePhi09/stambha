@@ -151,6 +151,21 @@ pub(crate) fn running() -> Option<Running> {
     Running::decode(&value)
 }
 
+/// The newest lines of the boot just before this one in this USB's log,
+/// from its marker on where they reach it, which [`tell_unfinished`] keeps.
+static PREVIOUS_BOOT: output::Global<Option<String>> =
+    output::Global(core::cell::RefCell::new(None));
+
+/// What `decide` finds in the newest lines of the boot just before this
+/// one (`None` without them): a fallback a step takes after a failure that
+/// boot shows, such as an Intel GPU's hung i915 probe
+/// (`intel_driver::hung_i915_probe`) or an NVMe disk that fell off PCIe
+/// (`nvme_power::fell_off`).
+pub(crate) fn from_previous_boot<T>(decide: impl FnOnce(&str) -> Option<T>) -> Option<T> {
+    let kept = PREVIOUS_BOOT.0.try_borrow().ok()?;
+    decide(kept.as_deref()?)
+}
+
 /// Keep `running` and the log's `newest` lines, read before this boot's
 /// marker joined them, for [`tell_unfinished`].
 pub(crate) fn keep_last_run(running: Running, newest: Vec<u8>) {
@@ -184,6 +199,16 @@ pub(crate) fn tell_unfinished(log: [u8; 16], carried: Option<u64>) {
     );
     SERVICE.store(service as u8, Ordering::Relaxed);
     FLAGS.store(flags, Ordering::Relaxed);
+    // The newest lines of the boot just before this one, for the fallbacks
+    // a later step decides from them ([`from_previous_boot`]).
+    if running.log == log && running.boot.checked_add(1) == Some(boot()) {
+        let text = String::from_utf8_lossy(&newest);
+        let previous =
+            stela_contracts::log_names::last_boot_marker(&text).map_or(&text[..], |at| &text[at..]);
+        if let Ok(mut kept) = PREVIOUS_BOOT.0.try_borrow_mut() {
+            *kept = Some(String::from(previous));
+        }
+    }
     let Some(found) = running_record::unfinished(&running, boot(), &log, carried, &newest) else {
         return;
     };
