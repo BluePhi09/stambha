@@ -1178,6 +1178,12 @@ impl<B: Backend, C: Compiler + 'static> SharedService<B, C> {
         self.job_lock.lock.defer_for_wait()
     }
 
+    /// Whether [`Self::defer_for_wait`] would have the call served now made
+    /// again, asked without marking a withdrawal.
+    pub fn may_defer_for_wait(&self) -> bool {
+        self.job_lock.lock.may_defer()
+    }
+
     /// Runs jobs in slices that `slicer` starts on the compile stack
     /// ([`Self::run_job`]), instead of whole.
     pub fn set_job_slicer(&self, slicer: Slicer) {
