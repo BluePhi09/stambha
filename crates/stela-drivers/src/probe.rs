@@ -3552,7 +3552,7 @@ unsafe fn attach_native(
                         devices.warnings.push((
                             address,
                             Warning::Text(alloc::format!(
-                                "MediaTek Wi-Fi gave driver ownership only after a WLAN subsystem                                  reset (before it LPCTL {:#x}, CONN_ON_MISC {:#x}, ASPM {})",
+                                "MediaTek Wi-Fi gave driver ownership only after a WLAN subsystem reset (before it LPCTL {:#x}, CONN_ON_MISC {:#x}, ASPM {})",
                                 refusal.lpctl,
                                 refusal.misc,
                                 if refusal.aspm { "on" } else { "off" },
