@@ -1130,6 +1130,38 @@ fn native(modes: &[ModeInfo]) -> Option<ModeInfo> {
         .copied()
 }
 
+/// `DRM_MODE_TYPE_USERDEF`: a mode made by the client, as `xrandr --newmode`.
+const USERDEF: u32 = 1 << 5;
+
+/// A mode of `size` in `native`'s timing, for an output whose scaler fills
+/// its native raster with a smaller picture ([`Wanted::Size`] of a size it
+/// lists no mode of): the native mode's clock, totals and syncs, so its
+/// refresh is the panel's, with the smaller active area, as `xrandr
+/// --newmode` makes one for a panel fitter. Linux's i915 and xe take such a
+/// mode on a laptop's panel (eDP) up to its fixed mode's size and drive the
+/// panel in its fixed mode, their panel fitter scaling the picture; an
+/// Intel panel lists its fixed mode alone. `None` where `size` is not
+/// smaller than `native` in one direction and no larger in the other.
+fn scaled_mode(native: &ModeInfo, size: (u32, u32)) -> Option<ModeInfo> {
+    let (width, height) = size_of_mode(native);
+    let smaller = size.0 <= width && size.1 <= height && size != (width, height);
+    if !smaller || size.0 == 0 || size.1 == 0 {
+        return None;
+    }
+    let mut words = [[0u8; 8]; 4];
+    let text = alloc::format!("{}x{}", size.0, size.1);
+    for (index, byte) in text.bytes().take(31).enumerate() {
+        words[index / 8][index % 8] = byte;
+    }
+    Some(ModeInfo {
+        hdisplay: u16::try_from(size.0).ok()?,
+        vdisplay: u16::try_from(size.1).ok()?,
+        kind: USERDEF,
+        name: words,
+        ..*native
+    })
+}
+
 /// The part of a `native` raster a `picture` fills, scaled with its shape
 /// kept, as Linux's nouveau computes "Full aspect" in 1/2^19 steps; the
 /// rest is black on two sides.
@@ -1152,6 +1184,14 @@ fn letterbox(picture: (u32, u32), native: (u32, u32)) -> (u32, u32) {
 /// Connector `id`'s "scaling mode" property, where it offers both no
 /// scaling and "Full aspect". Reading it does not probe the connector.
 fn scaler<D: Drm>(drm: &mut D, id: u32) -> Result<Option<u32>, Error> {
+    scaling_property(drm, id, true)
+}
+
+/// Connector `id`'s "scaling mode" property where it offers "Full aspect",
+/// and no scaling too where `none`. A laptop panel's on Linux's i915 and xe
+/// offers no "None": its panel fitter is always on, in "Full aspect" from
+/// the start, for any mode smaller than the panel's own.
+fn scaling_property<D: Drm>(drm: &mut D, id: u32, none: bool) -> Result<Option<u32>, Error> {
     let mut sized = ObjectProperties {
         id,
         kind: OBJECT_CONNECTOR,
@@ -1181,7 +1221,9 @@ fn scaler<D: Drm>(drm: &mut D, id: u32) -> Result<Option<u32>, Error> {
         let length = info.name.iter().position(|&byte| byte == 0);
         let name = &info.name[..length.unwrap_or(info.name.len())];
         let offered = &offered[..PROPERTY_VALUES.min(info.value_count as usize)];
-        if name == SCALING_MODE && offered.contains(&SCALE_NONE) && offered.contains(&SCALE_ASPECT)
+        if name == SCALING_MODE
+            && (offered.contains(&SCALE_NONE) || !none)
+            && offered.contains(&SCALE_ASPECT)
         {
             return Ok(Some(property));
         }
@@ -1583,6 +1625,29 @@ impl<D: Drm> Display<D> {
         }
         // What the firmware lit first, then DRM's order.
         usable.sort_by_key(|(_, found, _)| !found.lit);
+        // A size no output lists, smaller than an output's native mode:
+        // that output, the first with a scaler, gets a mode of the size in
+        // its native timing, which its scaler fills the panel with.
+        let mut made: Option<(u32, Scaling)> = None;
+        if let Wanted::Size(size) = wanted
+            && !usable
+                .iter()
+                .any(|(_, found, _)| found.modes.iter().any(|mode| size_of_mode(mode) == size))
+        {
+            for (id, found, _) in usable.iter_mut() {
+                let Some(native) = native(&found.modes) else {
+                    continue;
+                };
+                let Some(mode) = scaled_mode(&native, size) else {
+                    continue;
+                };
+                if let Ok(Some(property)) = scaling_property(&mut drm, *id, false) {
+                    found.modes.push(mode);
+                    made = Some((*id, Scaling { property, native }));
+                    break;
+                }
+            }
+        }
         // The outputs the driver refused to set as the one that gives the
         // mode, each with its answer.
         let mut refusals: Vec<(u32, Error)> = Vec::new();
@@ -1636,7 +1701,12 @@ impl<D: Drm> Display<D> {
                             Some(set) => listing::gives(&found.modes, size, set, fits, &why),
                             None => listing::follows(&found.modes, size, None),
                         };
-                        (run.map(|mode| (mode, None)), Role::Gives, verdicts)
+                        // The mode made for this output is scaled.
+                        let scaling = made
+                            .filter(|&(output, _)| output == id)
+                            .filter(|_| run.is_some_and(|mode| mode.kind & USERDEF != 0))
+                            .map(|(_, scaling)| scaling);
+                        (run.map(|mode| (mode, scaling)), Role::Gives, verdicts)
                     }
                     Some(shown) => match follow(&mut drm, id, &found.modes, size, shown.mode) {
                         Ok(follow) => {
@@ -1782,7 +1852,7 @@ impl<D: Drm> Display<D> {
             listings,
             looked: None,
         };
-        if let Err(error) = display.set_mode(0) {
+        if let Err(error) = display.light(0) {
             release_all(&mut display.drm, &display.buffers);
             return Err(Failed {
                 first: Some(display.heads[0].connector),
@@ -2244,6 +2314,18 @@ impl<D: Drm> Display<D> {
                 native,
                 picture: letterbox(picture, native),
             })
+        })
+    }
+
+    /// The output that gives the mode, where its scaler fills its native
+    /// mode with the picture: a [`Wanted::Size`] smaller than its panel,
+    /// which lists no mode of it.
+    pub fn scaled_first(&self) -> Option<Scaled> {
+        let head = self.heads.first()?;
+        let native = size_of_mode(&head.scaling?.native);
+        Some(Scaled {
+            native,
+            picture: letterbox((self.width, self.height), native),
         })
     }
 

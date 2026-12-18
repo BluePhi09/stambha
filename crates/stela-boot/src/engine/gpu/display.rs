@@ -722,6 +722,61 @@ const RETURN_SECONDS: u64 = 8;
 /// The pause between two detections in that time.
 const RETURN_STEP_MILLIS: u64 = 100;
 
+/// What became of `--display-size`'s `asked` size: the picture runs `shown`,
+/// scaled into the panel's native mode where `scaled` says so.
+fn asked_size(asked: (u32, u32), shown: (u32, u32), scaled: Option<kms::Scaled>) -> String {
+    let (width, height) = asked;
+    match (shown == asked, scaled) {
+        (true, Some(scaled)) => format!(
+            "--display-size {width}x{height}: no output lists that size, so the panel runs its \
+             native {}x{} mode and its scaler fills it with the {width}x{height} picture macOS \
+             draws, its full-screen buffers {}% of the native size's",
+            scaled.native.0,
+            scaled.native.1,
+            (u64::from(width) * u64::from(height) * 100)
+                / (u64::from(scaled.native.0) * u64::from(scaled.native.1)).max(1)
+        ),
+        (true, None) => format!("--display-size {width}x{height}: an output runs a mode of it"),
+        (false, _) => format!(
+            "--display-size {width}x{height}: no output lists it or can scale to it (only a size \
+             smaller than the panel, on an output with a scaler), so it runs {}x{}",
+            shown.0, shown.1
+        ),
+    }
+}
+
+/// The panel area past which an integrated GPU's picture is named as large
+/// ([`large_panel`]): 2560x1600's.
+const LARGE_PANEL_PIXELS: u64 = 2560 * 1600;
+/// The integrated GPU's share of RAM under which a large panel is named: a
+/// 16 GB Meteor Lake laptop's 3120x2080 panel ran its 3616 MiB bound full
+/// of WindowServer's buffers in 15 minutes.
+const LARGE_PANEL_SHARE: u64 = 4 << 30;
+
+/// The line for a picture of `shown` pixels kept at the panel's size where
+/// an integrated GPU draws with `share` bytes of RAM, if the panel is large:
+/// the size stays (macOS is told only the panel's own mode), and the line
+/// names `--display-size` at half each way, which draws a quarter of the
+/// pixels, scaled to the panel.
+fn large_panel(name: &str, shown: (u32, u32), share: u64) -> Option<String> {
+    let (width, height) = shown;
+    let pixels = u64::from(width) * u64::from(height);
+    if share == 0 || share >= LARGE_PANEL_SHARE || pixels <= LARGE_PANEL_PIXELS {
+        return None;
+    }
+    // A full-screen RGBA16F target, as macOS's Liquid Glass blurs.
+    let buffer = pixels * 8 >> 20;
+    Some(format!(
+        "GPU {name}: the {width}x{height} panel keeps its native size, as macOS is told no \
+         other; its integrated GPU works in {}M of RAM, and each full-screen RGBA16F buffer \
+         takes {buffer}M: `--display-size {}x{}` in stela.cfg has macOS draw a quarter of the \
+         pixels, scaled to the panel",
+        share >> 20,
+        width / 2,
+        height / 2
+    ))
+}
+
 /// Moves the display to the first bound GPU with an output, the GPUs that
 /// draw first and then those that only show (`claim_all`'s order), in the
 /// monitor's own mode that macOS can be told of, else in the mode of
@@ -828,6 +883,18 @@ pub(in crate::engine) fn take_from(
                         display.refresh_millihertz()
                     ),
                 );
+                match size {
+                    Some(asked) => output::arguments(format_args!(
+                        "GPU {name}: {}\n",
+                        asked_size(asked, (width, height), display.scaled_first())
+                    )),
+                    None => {
+                        let share = crate::native_memory::gpu_share();
+                        if let Some(hint) = large_panel(name, (width, height), share) {
+                            output::arguments(format_args!("{hint}\n"));
+                        }
+                    }
+                }
                 if size.is_none() && !display.preferred_listed() {
                     output::arguments(format_args!(
                         "GPU {name}: the output lists no preferred mode (its EDID marks none, or \
