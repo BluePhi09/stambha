@@ -533,10 +533,10 @@ impl Adapter {
 
     /// Whether the choice of macOS's adapter leaves this one out of its wait
     /// for a wired link (`network_link::wired_wait`), as it takes over by
-    /// itself. An Intel PCH port does too, but is still waited for: a PC
-    /// with a cable in it keeps starting on the cable.
+    /// itself. An Intel PCH port and an I225/I226 do too, but are still
+    /// waited for: a PC with a cable in it keeps starting on the cable.
     pub fn unawaited(&self) -> bool {
-        self.adopts_station() && !matches!(self, Self::Pch(_))
+        self.adopts_station() && !matches!(self, Self::Pch(_) | Self::Igc(_))
     }
 
     /// A phone's USB tethering link, by the phone's maker and name: an
@@ -621,6 +621,7 @@ impl Link for Adapter {
     /// Wi-Fi chip, so that a cable did nothing.
     fn adopts_station(&self) -> bool {
         match self {
+            Self::Igc(device) => device.adopts_station(),
             Self::Pch(device) => device.adopts_station(),
             Self::Realtek(device) => device.adopts_station(),
             Self::UsbVendor(device) => device.adopts_station(),
@@ -630,6 +631,7 @@ impl Link for Adapter {
     }
     fn adopt_station(&mut self, mac: Mac) -> bool {
         match self {
+            Self::Igc(device) => device.adopt_station(mac),
             Self::Pch(device) => device.adopt_station(mac),
             Self::Realtek(device) => device.adopt_station(mac),
             Self::UsbVendor(device) => device.adopt_station(mac),

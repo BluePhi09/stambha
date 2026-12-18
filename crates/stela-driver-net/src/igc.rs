@@ -435,6 +435,9 @@ impl Igc {
     /// completed reinitialization, and a fresh link check due.
     fn restart(&mut self, identity: u32) -> Result<(), BlockError> {
         self.phy_identity = identity;
+        // The reset took the NVM's address again; one macOS gave the port
+        // stays, as igc_configure's igc_rar_set writes `hw.mac.addr`.
+        self.write_station();
         self.receive.reset();
         self.transmit.reset();
         self.discarding = false;
@@ -442,6 +445,17 @@ impl Igc {
         self.link = link::Supervisor::new();
         self.start_receive()?;
         self.start_transmit()
+    }
+
+    /// `igc_rar_set` at index 0: the station address in receive address 0,
+    /// low word first, then the high word with its valid bit.
+    fn write_station(&self) {
+        let [a, b, c, d, e, f] = self.mac.0;
+        self.device.write32(RAL, u32::from_le_bytes([a, b, c, d]));
+        self.device.read32(STATUS);
+        self.device
+            .write32(RAH, u32::from(u16::from_le_bytes([e, f])) | RAH_AV);
+        self.device.read32(STATUS);
     }
 
     /// The negotiated link while the carrier is up: speed, duplex and the
@@ -618,6 +632,31 @@ impl Link for Igc {
 
     fn signals(&self) -> bool {
         self.signalled
+    }
+
+    fn adopts_station(&self) -> bool {
+        true
+    }
+
+    /// Receive address 0 rewritten ([`Self::write_station`]), as Linux's
+    /// `igc_set_mac` does on a running adapter, and read back. The NVM
+    /// keeps the port's own address. A lost or resetting port takes none.
+    fn adopt_station(&mut self, mac: Mac) -> bool {
+        if !mac.is_valid()
+            || self.faulted
+            || self.recovery.is_some()
+            || self.timing_failure.is_some()
+        {
+            return false;
+        }
+        let own = core::mem::replace(&mut self.mac, mac);
+        self.write_station();
+        if station(self.device.read32(RAL), self.device.read32(RAH)) != Some(mac) {
+            self.mac = own;
+            self.write_station();
+            return false;
+        }
+        true
     }
 
     fn receive(&mut self) -> Result<Option<Vec<u8>>, LinkError> {
@@ -859,6 +898,22 @@ mod tests {
         fixture.registers[0x0008 / 4] = u32::MAX; // STATUS
         assert!(fixture.net.statistics().is_err());
         assert!(!fixture.net.carrier());
+    }
+
+    #[test]
+    fn an_adopted_station_address_is_written_to_receive_address_zero() {
+        let mut fixture = Fixture::new();
+        let mac = Mac([0x02, 0x11, 0x22, 0x33, 0x44, 0x55]);
+        assert!(fixture.net.adopts_station());
+        assert!(fixture.net.adopt_station(mac));
+        assert_eq!(fixture.net.mac(), mac);
+        assert_eq!(fixture.registers[RAL / 4], 0x3322_1102);
+        assert_eq!(fixture.registers[RAH / 4], RAH_AV | 0x5544);
+        // A multicast address is no station's, and a lost port takes none.
+        assert!(!fixture.net.adopt_station(Mac([1, 0, 0, 0, 0, 1])));
+        fixture.net.faulted = true;
+        assert!(!fixture.net.adopt_station(Mac([0x02, 0, 0, 0, 0, 2])));
+        assert_eq!(fixture.net.mac(), mac);
     }
 
     #[test]

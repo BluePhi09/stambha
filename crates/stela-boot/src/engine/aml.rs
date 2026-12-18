@@ -1264,6 +1264,10 @@ pub struct HostAcpi {
             stela_drivers::platform::acpi::Notification<'static>,
         )>,
     >,
+    /// The EC's panel backlight behind NVIDIA's WMI brightness method,
+    /// which takes the brightness keys before ACPI video and the GPU's own
+    /// ([`Self::attach_backlights`]).
+    wmi_ec: RefCell<Option<stela_drivers::platform::nvidia_wmi_ec::EcBacklight<'static>>>,
     ec_pending: Cell<bool>,
     /// The EC's query budget and failure breaker, from its first event.
     ec_governor: RefCell<Option<EcGovernor>>,
@@ -1498,6 +1502,7 @@ impl HostAcpi {
             lid_notification: RefCell::new(None),
             backlights: RefCell::new(Vec::new()),
             asus: RefCell::new(None),
+            wmi_ec: RefCell::new(None),
             ec_pending: Cell::new(false),
             ec_governor: RefCell::new(None),
             hardware: AtomicBool::new(false),
@@ -2529,6 +2534,7 @@ impl HostAcpi {
         if !BRIGHTNESS_KEYS.load(Ordering::Acquire) {
             return;
         }
+        self.attach_wmi_ec_backlight();
         let found = match backlight::controls(&self.session) {
             Ok(found) => found,
             Err(error) => {
@@ -2639,6 +2645,83 @@ impl HostAcpi {
         }
     }
 
+    /// `acpi_video_get_backlight_type`'s first pick after a quirk: a
+    /// hybrid laptop whose NVIDIA WMI brightness method names the EC as the
+    /// source keeps the panel's backlight there (Advanced Optimus), where
+    /// neither GPU's own backlight reaches the panel, so the brightness keys
+    /// step it (nvidia-wmi-ec-backlight). A TUF A15 FA507UV's keys stepped
+    /// amdgpu_bl1 down to 1% and the panel stayed as bright. One line
+    /// saying what the method answered, none where the firmware has none.
+    fn attach_wmi_ec_backlight(&'static self) {
+        use stela_drivers::platform::nvidia_wmi_ec::{EcBacklight, Found, source_name};
+        match EcBacklight::find(&self.session) {
+            Ok(Some(Found::Ec(backlight))) => {
+                output::arguments(format_args!(
+                    "HOST NVIDIA WMI-EC backlight {}: the EC is the brightness source, level {}                      of {}: as Linux's acpi_video_get_backlight_type picks nvidia_wmi_ec, it                      takes the brightness keys, and the GPUs' own backlights and ACPI video's                      _BCM are left alone\n",
+                    backlight.path, backlight.level, backlight.max
+                ));
+                *self.wmi_ec.borrow_mut() = Some(backlight);
+            }
+            Ok(Some(Found::NotEc { path, source })) => output::arguments(format_args!(
+                "HOST NVIDIA WMI-EC backlight {path}: the brightness source is {} ({source}),                  not the EC, so the panel's brightness is left to the GPU drivers or ACPI                  video\n",
+                source_name(source)
+            )),
+            Ok(None) => {}
+            Err(error) => output::arguments(format_args!(
+                "HOST NVIDIA WMI-EC backlight search refused: {error:?}\n"
+            )),
+        }
+    }
+
+    /// Whether the EC's backlight behind NVIDIA's WMI method takes the
+    /// brightness keys ([`Self::attach_wmi_ec_backlight`]).
+    #[cfg(feature = "nvk")]
+    pub(super) fn wmi_ec_backlight(&self) -> bool {
+        self.wmi_ec.borrow().is_some()
+    }
+
+    /// The EC's backlight a brightness notification steps, where it took
+    /// the keys: false where it did not.
+    fn step_wmi_ec_backlight(&self, seen: u32) -> bool {
+        let mut wmi_ec = self.wmi_ec.borrow_mut();
+        let Some(backlight) = wmi_ec.as_mut() else {
+            return false;
+        };
+        let mut event = 0u32;
+        for slot in &BRIGHTNESS {
+            let pending = slot.swap(0, Ordering::AcqRel);
+            if pending != 0 {
+                event = pending;
+            }
+        }
+        if event == 0 {
+            event = seen;
+        }
+        if event == 0 {
+            return true;
+        }
+        let what = match event {
+            stela_boot_core::panel_backlight::NOTIFY_INC => "up",
+            stela_boot_core::panel_backlight::NOTIFY_DEC => "down",
+            _ => "cycled",
+        };
+        let path = backlight.path.clone();
+        let from = backlight.read().unwrap_or(backlight.level);
+        let Some(to) = stela_boot_core::panel_backlight::step(from, backlight.max, event) else {
+            return true;
+        };
+        let max = backlight.max;
+        match backlight.set(to) {
+            Ok(()) => output::arguments(format_args!(
+                "HOST NVIDIA WMI-EC backlight {path}: brightness {what} {from} -> {to} of {max}\n"
+            )),
+            Err(error) => output::arguments(format_args!(
+                "HOST NVIDIA WMI-EC backlight {path}: brightness {what} refused: {error:?}\n"
+            )),
+        }
+        true
+    }
+
     /// Each followed output's brightness notification since the last poll:
     /// its next level set through its `_BCM`, with a line. A brightness
     /// notification no followed output took is named too. Only up, down and
@@ -2653,6 +2736,9 @@ impl HostAcpi {
         };
         let seen = BRIGHTNESS_SEEN.swap(0, Ordering::AcqRel);
         if !BRIGHTNESS_KEYS.load(Ordering::Acquire) {
+            return;
+        }
+        if self.step_wmi_ec_backlight(seen) {
             return;
         }
         #[cfg(feature = "nvk")]

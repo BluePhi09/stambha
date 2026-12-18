@@ -166,6 +166,12 @@ pub trait Radio: Link {
     fn transmit_detail(&self) -> String {
         String::new()
     }
+    /// How the join that just failed ended, as the radio saw it, for the
+    /// keeper's failure line; empty when the radio cannot tell. A radio that
+    /// resets itself before the next join because of it says so here.
+    fn join_ended(&mut self) -> String {
+        String::new()
+    }
 
     /// The channels of `band` that may transmit, with their rule flags.
     fn channels(&self, band: Band) -> Vec<(Channel, u32)>;
@@ -1393,10 +1399,23 @@ impl<R: Radio> Keeper<R> {
             | State::Open
                 if matches!(stage, Stage::Idle | Stage::NeedsDrain) =>
             {
-                self.failed(
-                    now,
-                    format!("{}: authentication or association failed", R::NAME),
-                );
+                // How the station's exchange ended (the AP's status or
+                // reason, or retries run out unheard), and in the handshake
+                // the EAPOL frames so far: an instant failure and a lost
+                // handshake look alike without them.
+                let ended = self.link.join_ended();
+                let mut message = format!("{}: authentication or association failed", R::NAME);
+                if !ended.is_empty() {
+                    message.push_str(&format!(" ({ended})"));
+                }
+                if matches!(self.state, State::Handshake { .. }) {
+                    let seen = core::mem::take(&mut self.eapol_seen);
+                    message.push_str(&format!(
+                        " in the 4-way handshake (EAPOL heard={} answered={} early={} refused={:?})",
+                        seen.heard, seen.answered, seen.early, seen.refused,
+                    ));
+                }
+                self.failed(now, message);
             }
             State::Handshake {
                 deadline,
