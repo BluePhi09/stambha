@@ -386,11 +386,8 @@ impl UsbNet {
         binding: Binding,
         late: bool,
     ) -> Result<Self, BlockError> {
-        let allocate = |bytes: usize, align: usize| {
-            access
-                .with_dma(|_, dma| dma.allocate(bytes, align))?
-                .map_err(BlockError::from)
-        };
+        let allocate =
+            |bytes: usize, align: usize| access.with_dma(|_, dma| dma.allocate(bytes, align))?;
         let quirks = rndis::quirks(
             u16::from_le_bytes([device.descriptor[8], device.descriptor[9]]),
             u16::from_le_bytes([device.descriptor[10], device.descriptor[11]]),

@@ -2270,11 +2270,17 @@ fn select_intel_tlv(request: &Request) -> Option<&'static Recipe> {
     if !hex_field(digest, 64) {
         return None;
     }
-    // linux-firmware's WHENCE links this name to ibt-1040-0041, as Linux
-    // loads it.
+    // linux-firmware's WHENCE (at WIFI_FIRMWARE_REVISION) links these names
+    // to ibt-1040-0041 and ibt-0040-0041, as Linux loads them: the AX201
+    // and AX203 CNVi radios' other CNVr steppings (4150, 1050) on Alder
+    // Lake, Raptor Lake and Comet Lake, which tyas0677's i5-12500
+    // (ibt-1040-1050), twelar's MSI GF63 and florentinity_'s Lenovo V15 G5
+    // (ibt-0040-4150) asked for on 0.6.6 and 0.6.7 with no file.
     let member = match request.name.as_str() {
-        "intel/ibt-1040-4150.sfi" => "intel/ibt-1040-0041.sfi",
-        "intel/ibt-1040-4150.ddc" => "intel/ibt-1040-0041.ddc",
+        "intel/ibt-1040-4150.sfi" | "intel/ibt-1040-1050.sfi" => "intel/ibt-1040-0041.sfi",
+        "intel/ibt-1040-4150.ddc" | "intel/ibt-1040-1050.ddc" => "intel/ibt-1040-0041.ddc",
+        "intel/ibt-0040-4150.sfi" | "intel/ibt-0040-1050.sfi" => "intel/ibt-0040-0041.sfi",
+        "intel/ibt-0040-4150.ddc" | "intel/ibt-0040-1050.ddc" => "intel/ibt-0040-0041.ddc",
         name => name,
     };
     INTEL_TLV.iter().find(|recipe| {
@@ -3304,6 +3310,55 @@ mod tests {
             let changed = Inventory::parse(&serde_json::to_vec(&changed).unwrap()).unwrap();
             assert!(Plan::select(&changed).is_err(), "{revision}");
         }
+    }
+
+    /// The Intel Bluetooth names 0.6.6 and 0.6.7 boots logged as missing
+    /// (2026-12-17), word for word with their targets: tyas0677's i5-12500
+    /// desktop (ibt-1040-1050), twelar's MSI GF63 12VE and florentinity_'s
+    /// Lenovo V15 G5 (ibt-0040-4150), all TLV controllers at 8087:0026.
+    /// Each is a name WHENCE links, answered by the file it links to; the
+    /// 1050 sibling of 0040 is too.
+    #[test]
+    fn intel_bluetooth_linked_cnvr_names_are_answered_by_their_files() {
+        let request = |name: &str, digest: &str| {
+            serde_json::json!({"name":name,"target":{"driver":"intel-bluetooth-usb-tlv",
+                "hardware":"usb:8087:0026:0002","revision":format!("tlv-v1:sha256:{digest}"),
+                "board":null},"minimum_bytes":if name.ends_with(".ddc") { 3 } else { 965 }})
+        };
+        let tyas = "054f237ba093f18490c07fb51e1e5d831ef8f5ba9d4f2a52bf4e7201bd7efac0";
+        let twelar = "1ea7b9c6c073375a25e57da09b919e0e1a4371bb9b234869fdd72e99dc3564b0";
+        let florentinity = "40d3f4985b497091bb1f730a84becd0e9bbe4ed779964fef3add6ee468542baa";
+        let value = serde_json::json!({"schema":1,"complete":true,"requirements":[
+            request("intel/ibt-1040-1050.sfi", tyas),
+            request("intel/ibt-1040-1050.ddc", tyas),
+            request("intel/ibt-0040-4150.sfi", twelar),
+            request("intel/ibt-0040-4150.ddc", twelar),
+            request("intel/ibt-0040-4150.sfi", florentinity),
+            request("intel/ibt-0040-1050.ddc", florentinity),
+        ]});
+        let observed = Inventory::parse(&serde_json::to_vec(&value).unwrap()).unwrap();
+        let plan = Plan::select(&observed).unwrap();
+        let chosen: Vec<_> = plan
+            .selections()
+            .iter()
+            .map(|s| (s.recipe.image.member, s.recipe.image.length))
+            .collect();
+        assert_eq!(
+            chosen,
+            [
+                ("intel/ibt-1040-0041.sfi", 721052),
+                ("intel/ibt-1040-0041.ddc", 9),
+                ("intel/ibt-0040-0041.sfi", 721052),
+                ("intel/ibt-0040-0041.ddc", 9),
+                ("intel/ibt-0040-0041.sfi", 721052),
+                ("intel/ibt-0040-0041.ddc", 9),
+            ]
+        );
+        // A CNVr stepping WHENCE has no link for stays unanswered.
+        let mut other = value.clone();
+        other["requirements"][0]["name"] = serde_json::json!("intel/ibt-1040-9999.sfi");
+        let other = Inventory::parse(&serde_json::to_vec(&other).unwrap()).unwrap();
+        assert!(Plan::select(&other).is_err());
     }
 
     #[cfg(feature = "std")]

@@ -283,6 +283,8 @@ fn main() -> Status {
         ));
     }
     stop_firmware_watchdog();
+    // Before the heap and the firmware bundle take the room below 4 GiB.
+    storage::hold_dma_early();
     let heap_bytes =
         initial_heap_bytes().unwrap_or_else(|error| output::early_fatal(error.as_str()));
     let heap = uefi::boot::allocate_pages(
