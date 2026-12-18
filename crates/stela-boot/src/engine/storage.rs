@@ -676,8 +676,8 @@ struct Service {
     /// commands without one is polled, and said so once.
     heard: staged_disk::SignalWatch,
     /// Host commands that failed, which the guest sees only as its
-    /// controller's error status.
-    failures: u64,
+    /// controller's error status, and which of them are logged.
+    failures: staged_disk::FailureLines,
     /// The commands started and not finished, by tag, to name one whose
     /// finish held its processor ([`HELD`]).
     started: Vec<(u32, staged_disk::CommandName)>,
@@ -688,8 +688,8 @@ struct Service {
 static HELD: staged_disk::HeldCalls = staged_disk::HeldCalls::new();
 
 impl Service {
-    /// Logs a failed host command: the first few, then each power-of-two
-    /// count, so a failing disk stays visible without flooding the log.
+    /// Logs a failed host command, where it gets a line
+    /// ([`staged_disk::FailureLines`]).
     fn failed<T>(
         &mut self,
         operation: &str,
@@ -699,12 +699,11 @@ impl Service {
         if let Err(error) = &result {
             // What the USB storage recovery did for it comes first.
             report_usb_recoveries();
-            self.failures += 1;
-            if self.failures <= 16 || self.failures.is_power_of_two() {
+            let now = super::host::fresh_counter() / (super::host::COUNTER_HZ / 1_000_000);
+            if let Some(failures) = self.failures.failed(now) {
                 output::arguments(format_args!(
-                    "HOST DISK ERROR serial={} {operation}={at}: {error} failures={}\n",
-                    stela_contracts::masked::Tail(&self.inner.identity().serial),
-                    self.failures
+                    "HOST DISK ERROR serial={} {operation}={at}: {error} failures={failures}\n",
+                    stela_contracts::masked::Tail(&self.inner.identity().serial)
                 ));
             }
         }
@@ -714,7 +713,8 @@ impl Service {
 
 /// One line per USB storage command the recovery ladder ran for since the
 /// last call (`stela_drivers::usb::storage::take_recoveries`): what failed
-/// it, the furthest step that ran, and whether it completed.
+/// it, the furthest step that ran, and whether it completed. Then where a
+/// port reset failed, and the commands run again after a unit's sense.
 fn report_usb_recoveries() {
     let (recoveries, replaced) = stela_drivers::usb::storage::take_recoveries();
     for recovery in &recoveries {
@@ -723,6 +723,19 @@ fn report_usb_recoveries() {
     if replaced != 0 {
         output::arguments(format_args!(
             "HOST USB DISK RECOVERY {replaced} more commands recovered or failed since the last report\n"
+        ));
+    }
+    if let Some(failure) = stela_drivers::usb::storage::take_reset_failure() {
+        output::arguments(format_args!("HOST USB DISK RESET FAILED {failure}\n"));
+    }
+    let (retried, sense) = stela_drivers::usb::storage::take_sense_retries();
+    if retried != 0
+        && let Some(sense) = sense
+    {
+        output::arguments(format_args!(
+            "HOST USB DISK queued commands run again after the unit's sense: {retried}, the last \
+             {:02x}/{:02x}/{:02x}\n",
+            sense.key, sense.asc, sense.ascq
         ));
     }
     let (changed, sense) = stela_drivers::usb::storage::take_media_changes();
@@ -1186,7 +1199,7 @@ impl stela_drivers::probe::Observer for Observer {
             signals: Cell::new(None),
             looked: Cell::new(staged_disk::LookGate::default()),
             heard: staged_disk::SignalWatch::default(),
-            failures: 0,
+            failures: staged_disk::FailureLines::default(),
             started: Vec::new(),
         });
         self.resumed = between_drivers(|| crate::log_file::resume_quietly(Box::new(log)));
@@ -2003,7 +2016,7 @@ pub unsafe fn open(
             signals: Cell::new(None),
             looked: Cell::new(staged_disk::LookGate::default()),
             heard: staged_disk::SignalWatch::default(),
-            failures: 0,
+            failures: staged_disk::FailureLines::default(),
             started: Vec::new(),
         })
     };
@@ -2468,7 +2481,7 @@ pub unsafe fn open(
                 signals: Cell::new(None),
                 looked: Cell::new(staged_disk::LookGate::default()),
                 heard: staged_disk::SignalWatch::default(),
-                failures: 0,
+                failures: staged_disk::FailureLines::default(),
                 started: Vec::new(),
             }) as Box<dyn BlockDevice>
         })
