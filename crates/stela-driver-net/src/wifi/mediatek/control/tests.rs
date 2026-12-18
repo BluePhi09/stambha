@@ -797,3 +797,56 @@ fn a_mac_register_that_reads_the_asleep_pattern_names_the_chip_state() {
     );
     assert_eq!(run(0), Ok(()));
 }
+
+/// The hand-back before a restart or power-off runs Linux's shutdown in
+/// its order: ownership, WFDMA stopped and reset, the WLAN subsystem reset;
+/// the reset still runs when the chip refused ownership, as `remove`
+/// ignores each step's result; and the control is unusable after it.
+#[test]
+fn the_hand_back_owns_stops_dma_and_resets_the_wlan_subsystem_in_linux_s_order() {
+    let run = |own_at_attempt| {
+        let mut m = Model {
+            own_at_attempt,
+            wfsys_reset: Some(false),
+            ..Model::default()
+        };
+        m.registers.insert(0x40140, 1);
+        let mut c = setup(Chip::Mt7922, m);
+        // SAFETY: the model has no ring and no other user.
+        let done = block_on(unsafe { c.hand_back(false) });
+        let writes: Vec<_> = c
+            .registers
+            .test_io()
+            .operations
+            .iter()
+            .filter(|op| op.0 == 1)
+            .map(|op| (op.1, op.2))
+            .collect();
+        (done, writes, c)
+    };
+    let (done, writes, c) = run(Some(1));
+    assert_eq!(
+        done,
+        HandedBack {
+            owned: Ok(1),
+            dma: Ok(()),
+            reset: Ok(()),
+        }
+    );
+    assert!(done.complete());
+    let position = |wanted: &dyn Fn(&(u32, u32)) -> bool| writes.iter().position(wanted).unwrap();
+    let own = position(&|w| *w == (0xe0010, 2));
+    let dma = position(&|w| w.0 == MT_WFDMA0_GLO_CFG);
+    let held = position(&|w| *w == (0x40140, 0));
+    let released = position(&|w| *w == (0x40140, 1));
+    assert!(own < dma && dma < held && held < released, "{writes:x?}");
+    assert!(c.is_poisoned());
+    // Refused: no DMA stop without ownership, the reset still runs.
+    let (done, writes, _) = run(None);
+    assert!(matches!(done.owned, Err(Error::Timeout { .. })));
+    assert_eq!(done.dma, Err(Error::NotDriverOwned));
+    assert_eq!(done.reset, Ok(()));
+    assert!(!done.complete());
+    assert!(!writes.iter().any(|w| w.0 == MT_WFDMA0_GLO_CFG));
+    assert!(writes.contains(&(0x40140, 0)) && writes.contains(&(0x40140, 1)));
+}

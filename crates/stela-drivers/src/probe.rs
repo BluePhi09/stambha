@@ -35,6 +35,7 @@ mod companion;
 pub mod d3cold;
 #[cfg(feature = "native-acpi")]
 pub mod gpu_methods;
+pub mod hand_back;
 #[cfg(feature = "native-acpi")]
 mod i2c;
 #[cfg(feature = "native-acpi")]
@@ -3548,6 +3549,7 @@ unsafe fn attach_native(
             } {
                 Ok((native::Located { location, link }, quiesced)) => {
                     wifi_quiesced(devices, address, quiesced);
+                    hand_back::keep(location.clone(), link.hand_back);
                     if let Some(refusal) = link.own_refusal {
                         devices.warnings.push((
                             address,

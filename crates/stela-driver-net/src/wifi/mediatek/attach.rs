@@ -132,6 +132,50 @@ pub struct Attached<C: 'static> {
     /// What the chip read when it gave the driver ownership only after a
     /// WLAN subsystem reset.
     pub own_refusal: Option<control::OwnRefusal>,
+    /// The function's hand-back before a restart or power-off.
+    pub hand_back: HandBack,
+}
+
+/// What hands a running function back before the PC restarts or powers
+/// off, as Linux's `mt7921_pci_shutdown` and `mt7925_pci_shutdown` do
+/// ([`control::Control::hand_back`]): the function's BAR0 window and the
+/// owner that keeps it mapped.
+pub struct HandBack {
+    chip: Chip,
+    base: NonNull<u8>,
+    bytes: usize,
+    owner: Arc<dyn Any>,
+    clock: Clock,
+    aspm: bool,
+}
+
+impl HandBack {
+    /// The chip the function is.
+    pub fn chip(&self) -> Chip {
+        self.chip
+    }
+
+    /// Hand the function back.
+    ///
+    /// # Safety
+    /// The PC restarts or powers off next: nothing uses the function's
+    /// station, rings, engine or firmware again, and no other path drives
+    /// its registers meanwhile.
+    pub unsafe fn run(&self) -> Result<control::HandedBack, String> {
+        // SAFETY: `attach`'s contract: the window is this function's
+        // exclusively claimed, uncached BAR0, kept by `owner`.
+        let io = unsafe { MmioBar::from_owned_window(self.base, self.bytes, self.owner.clone()) }
+            .map_err(|error| format!("{error:?}"))?;
+        // SAFETY: the chip comes from the function's own PCI IDs; `run`'s
+        // contract leaves no other user of its registers.
+        let registers = unsafe { super::registers::Registers::new(self.chip, io) };
+        // SAFETY: the clock was calibrated for the attach on this machine;
+        // `run`'s contract makes these registers this control's alone.
+        let mut control = unsafe { control::Control::new(registers, self.clock) }
+            .map_err(|error| format!("{error:?}"))?;
+        // SAFETY: `run`'s contract: nothing uses the controller again.
+        Ok(block_on(unsafe { control.hand_back(self.aspm) }))
+    }
 }
 
 /// `mt76_eeprom_override`: the firmware's station address when it is a
@@ -492,9 +536,9 @@ pub unsafe fn attach<C: 'static>(
     inputs: Inputs,
 ) -> Result<Attached<C>, AttachError> {
     // MT7920 (0x7920) has no Chip and stays refused.
-    if pci.chip().is_none() {
+    let Some(identity_chip) = pci.chip() else {
         return Err(AttachError::UnsupportedChip(pci));
-    }
+    };
     let alpha2 = inputs.network.country.unwrap_or(*b"00");
     let country = inputs
         .database
@@ -523,6 +567,14 @@ pub unsafe fn attach<C: 'static>(
     // to completion.
     let up = block_on(hardware.bring_up(None))?;
     let own_refusal = hardware.own_refusal;
+    let hand_back = HandBack {
+        chip: identity_chip,
+        base,
+        bytes,
+        owner: hardware.resource.clone(),
+        clock: inputs.clock,
+        aspm: inputs.aspm,
+    };
     Ok(Attached {
         station: Station::new(
             up.link,
@@ -536,6 +588,7 @@ pub unsafe fn attach<C: 'static>(
         firmware_domain_unused: up.firmware_domain_unused,
         random_address: up.random_address,
         own_refusal,
+        hand_back,
     })
 }
 

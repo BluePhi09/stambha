@@ -9,6 +9,7 @@ use super::{
 use stela_driver_base::stepped::until;
 
 mod cold_start;
+pub use cold_start::HandedBack;
 pub mod dma;
 pub mod mac;
 
