@@ -2304,6 +2304,13 @@ pub unsafe fn open(
     for line in &network_account {
         output::arguments(format_args!("HOST NETWORK not started: {line}\n"));
     }
+    for address in devices.wifi_ownership_refused() {
+        output::arguments(format_args!(
+            "WIFI {address} refused the driver after a restart that kept the PC powered; a full \
+             power-off clears it: shut the PC down (not restart), wait ten seconds, turn it on\n"
+        ));
+        crate::status::warning(WIFI_NEEDS_POWER_OFF);
+    }
     WIFI_ROOT.store(root, core::sync::atomic::Ordering::Release);
     let inputs = Inputs {
         devices: core::mem::take(&mut devices.inputs),
@@ -3015,6 +3022,11 @@ pub struct Inputs {
     pub devices: alloc::vec::Vec<InputDevice>,
     pub root: u64,
 }
+
+/// The screen's line for a MediaTek Wi-Fi chip that refused the driver
+/// after a warm restart (`stela_drivers::probe::Devices::wifi_ownership_refused`).
+const WIFI_NEEDS_POWER_OFF: &str = "Wi-Fi did not start: the chip needs a full power-off. Shut \
+     the PC down (not restart), wait ten seconds and turn it on again";
 
 /// The loader root the probe's devices are reached in, for the Wi-Fi
 /// hand-back at the stop ([`hand_back_wifi`]).

@@ -1796,6 +1796,22 @@ impl Devices {
         self.usb_failures.extend(settled.failures);
     }
 
+    /// The MediaTek Wi-Fi functions whose chip refused the driver before
+    /// and after its WLAN subsystem reset, which a restart that kept the PC
+    /// powered leaves (`mediatek::attach::WARM_RESTART_REFUSAL`).
+    pub fn wifi_ownership_refused(&self) -> impl Iterator<Item = Address> + '_ {
+        use net::wifi::mediatek::{attach::AttachError, bootstrap, control};
+        self.failures.iter().filter_map(|(address, error)| {
+            matches!(
+                error,
+                Error::MediatekWifi(AttachError::Bootstrap(bootstrap::Error::Control(
+                    control::Error::DriverOwnRefused { .. }
+                )))
+            )
+            .then_some(*address)
+        })
+    }
+
     /// Failures from attempted native vendor initialization, USB and PCIe,
     /// and USB controllers no vendor setup here takes, each named once: no
     /// consumer runs them, so they stay off.
