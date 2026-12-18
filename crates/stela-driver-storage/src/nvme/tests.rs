@@ -44,7 +44,7 @@ impl Fixture {
             shut_down: false,
             command_id: 0,
             // Exercise a real finite deadline with a short captured test
-            // policy; native attachment keeps its thirty-second policy.
+            // policy; native attachment keeps its ten-second policy.
             clock: Clock {
                 ticks_per_microsecond: 1000,
             },
@@ -1266,6 +1266,121 @@ fn a_command_past_its_deadline_is_aborted_then_resets_the_controller_and_runs_ag
     post(&mut controller, id, 0);
     drop(controller);
     assert_eq!(disk.finish(read), Some(Ok(Some(vec![0x5a; 512]))));
+}
+
+/// The TUF A16's shape: the host SSD stopped answering every command, and
+/// the guest's IONVMeController panicked about 35 s later, before Linux's
+/// 30 s abort and 60 s reset came. Now a command that passes its 10 s
+/// deadline is aborted, the unanswered abort resets the controller 5 s
+/// later, and the reset's commands run again; each step leaves a note for
+/// the boot log.
+#[test]
+fn a_disk_that_stops_answering_is_reset_well_before_macos_gives_up() {
+    let _clock = crate::test_clock::virtualize();
+    let mut fixture = Fixture::new();
+    let disk = &mut fixture.disk;
+    {
+        let mut controller = disk.controller.borrow_mut();
+        controller.command_timeout_us = COMMAND_TIMEOUT_US;
+        // Attached: its bring-up queued the first scan.
+        controller.scans = 1;
+    }
+    let _ = parts::take_recoveries();
+    let clock = disk.controller.borrow().clock;
+    let read = disk
+        .start(Command::Read {
+            lba: 77,
+            bytes: 512,
+        })
+        .unwrap();
+    let mut waited = 0;
+    crate::test_clock::advance(clock, COMMAND_TIMEOUT_US - 1);
+    waited += COMMAND_TIMEOUT_US - 1;
+    assert_eq!(disk.finish(read), None);
+    assert!(disk.controller.borrow().aborts.is_empty(), "not yet due");
+    crate::test_clock::advance(clock, 1);
+    waited += 1;
+    assert_eq!(disk.finish(read), None);
+    assert_eq!(disk.controller.borrow().aborts.len(), 1, "aborted at 10 s");
+    // Nothing answers the abort: 5 s on, the controller is disabled.
+    crate::test_clock::advance(clock, ABORT_TIMEOUT_US);
+    waited += ABORT_TIMEOUT_US;
+    assert_eq!(disk.finish(read), None);
+    {
+        let controller = disk.controller.borrow();
+        assert!(matches!(controller.recovery, Some(Recovery::Disabling(..))));
+        assert_eq!(controller.registers.read32(CONFIGURATION).unwrap(), 0);
+    }
+    assert!(waited <= 15_000_000, "reset after {waited} us");
+    // Disabled, enabled again and brought up, as any reset.
+    assert_eq!(disk.finish(read), None);
+    disk.controller
+        .borrow()
+        .registers
+        .write32(STATUS, READY)
+        .unwrap();
+    for _ in 0..4 {
+        assert_eq!(disk.finish(read), None);
+        let mut controller = disk.controller.borrow_mut();
+        let Some(Recovery::Admin { id, .. }) = controller.recovery else {
+            panic!("no bring-up command");
+        };
+        post_admin(&mut controller, id, 0);
+    }
+    assert_eq!(disk.finish(read), None);
+    {
+        let mut controller = disk.controller.borrow_mut();
+        assert!(controller.recovery.is_none());
+        let id = running_id(&controller, read);
+        controller.tag_page(read as usize, 0).bytes_mut()[..512].fill(0x77);
+        post(&mut controller, id, 0);
+    }
+    assert_eq!(disk.finish(read), Some(Ok(Some(vec![0x77; 512]))));
+    let (notes, _) = parts::take_recoveries();
+    for expected in [
+        parts::Recovery::TimedOut {
+            opcode: IO_READ,
+            lba: 77,
+            status: 0,
+            aborted: true,
+        },
+        parts::Recovery::AbortUnanswered {
+            opcode: IO_READ,
+            status: 0,
+        },
+        parts::Recovery::Restarted { commands: 1 },
+    ] {
+        assert!(notes.contains(&expected), "{expected:?} in {notes:?}");
+    }
+}
+
+/// Every kind of recovery note comes back from its two words with its
+/// fields, extremes included; an unwritten slot is no note.
+#[test]
+fn recovery_notes_keep_their_fields() {
+    let notes = [
+        parts::Recovery::TimedOut {
+            opcode: IO_WRITE,
+            lba: u64::MAX,
+            status: 0xffff_fffe,
+            aborted: false,
+        },
+        parts::Recovery::AbortAnswered {
+            result: 1,
+            status: 0x371,
+        },
+        parts::Recovery::AbortUnanswered {
+            opcode: IO_FLUSH,
+            status: 3,
+        },
+        parts::Recovery::Restarted { commands: 63 },
+        parts::Recovery::Failed { status: u32::MAX },
+    ];
+    for note in notes {
+        let [head, value] = note.encode();
+        assert_eq!(parts::Recovery::decode([head, value]), Some(note));
+    }
+    assert_eq!(parts::Recovery::decode([0, 0]), None);
 }
 
 #[test]

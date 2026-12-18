@@ -255,7 +255,20 @@ const _: () = assert!(POOL_PAGES >= pages_for(BOUNCE_BYTES) && POOL_PAGES <= u16
 // Linux PCI NVME_MAX_BYTES bounds the logical command range independently of
 // payload storage. Write Zeroes transfers no host data through the bounce pool.
 const MAX_COMMAND_BYTES: usize = 8 * 1024 * 1024;
-const COMMAND_TIMEOUT_US: u64 = 30_000_000;
+/// An I/O command's first deadline, after which it is aborted. Linux's
+/// `io_timeout` is 30 s, but the guest's IONVMeController panics once a
+/// command it gave Apple's NVMe model runs about 35 s ("nvme: ID=0 ARG1=0x0
+/// ... @IONVMeController.cpp:6323"), and a host disk that stopped answering
+/// every command (a TUF A16's WD SSD, 15b7:5036) was only aborted at 30 s
+/// and reset at 60: macOS panicked first. Aborted at 10 s and reset by
+/// 15 s ([`ABORT_TIMEOUT_US`]), the commands run again on a revived
+/// controller well inside that time. A command of a healthy disk ends in
+/// milliseconds; a slow one the abort reaches is retried.
+const COMMAND_TIMEOUT_US: u64 = 10_000_000;
+/// How long an aborted I/O command waits for its Abort to end it before the
+/// controller is reset, as Linux's second `nvme_timeout`: an abort the
+/// controller answers comes back in microseconds.
+const ABORT_TIMEOUT_US: u64 = 5_000_000;
 /// Linux `NVME_ADMIN_TIMEOUT`.
 const ADMIN_TIMEOUT_US: u64 = 60_000_000;
 /// Linux `nvme_max_retries`: a command the controller's reset interrupted,

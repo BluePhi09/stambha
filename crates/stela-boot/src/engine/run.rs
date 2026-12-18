@@ -2039,6 +2039,22 @@ impl Heartbeat {
                         micros(longest),
                     ));
                 }
+                // Gate calls (GPU work) an interrupt or fast IPI from another
+                // core came in while they ran: past the stall limit the
+                // guest's count held for each, so the IPI of macOS's
+                // watchdog check-in did not time out ("WDT timeout: CPU n
+                // failed to respond"). Named once a wait reached the limit.
+                let (calls, ticks, longest) = machine.devices.hub().take_gate_waits();
+                let millis = |ticks: u64| u128::from(ticks) * 1000 / u128::from(host::COUNTER_HZ);
+                if calls != 0 && millis(longest) >= 50 {
+                    output::arguments(format_args!(
+                        "GATE CALL WAITS calls={calls} total_ms={} longest_ms={}: an interrupt or \
+                         IPI waited for a PE held in a GPU call; macOS's clock held for it past \
+                         50 ms, so its watchdog check-in waits instead of panicking\n",
+                        millis(ticks),
+                        millis(longest),
+                    ));
+                }
                 // A core whose counter moved after its synchronization:
                 // the device clock held it at the last value given, once a
                 // boot past a millisecond.

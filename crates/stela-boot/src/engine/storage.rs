@@ -861,6 +861,58 @@ impl Service {
     }
 }
 
+/// `HOST NVME RECOVERY` lines: what an NVMe controller's timeout handling
+/// did since the last report (`stela_drivers::storage::nvme::parts`). A
+/// host disk that stops answering every command shows only a busy count
+/// otherwise, until macOS's own NVMe timeout panics.
+pub(super) fn nvme_recovery_lines() {
+    use stela_drivers::storage::nvme::parts::{Recovery, take_recoveries};
+    let (notes, lost) = take_recoveries();
+    for note in notes {
+        match note {
+            Recovery::TimedOut {
+                opcode,
+                lba,
+                status,
+                aborted,
+            } => output::arguments(format_args!(
+                "HOST NVME RECOVERY command opcode={opcode:#04x} lba={lba} passed its \
+                 deadline; CSTS={status:#010x}{}\n",
+                if aborted {
+                    ": aborted, and the controller is reset if the abort goes unanswered"
+                } else {
+                    ": the controller is removed or fatally failed (CFS), reset at once"
+                },
+            )),
+            Recovery::AbortAnswered { result, status } => output::arguments(format_args!(
+                "HOST NVME RECOVERY abort answered result={result:#x} status={status:#x}: the \
+                 command {}\n",
+                if result & 1 == 0 {
+                    "was aborted and runs again"
+                } else {
+                    "was not aborted and keeps its deadline"
+                },
+            )),
+            Recovery::AbortUnanswered { opcode, status } => output::arguments(format_args!(
+                "HOST NVME RECOVERY abort unanswered for opcode={opcode:#04x}; CSTS={status:#010x}: \
+                 resetting the controller (disable, enable, queues again)\n"
+            )),
+            Recovery::Restarted { commands } => output::arguments(format_args!(
+                "HOST NVME RECOVERY controller reset done: {commands} commands run again\n"
+            )),
+            Recovery::Failed { status } => output::arguments(format_args!(
+                "HOST NVME RECOVERY controller reset FAILED status={status:#x}: every command \
+                 on this disk fails from now on\n"
+            )),
+        }
+    }
+    if lost != 0 {
+        output::arguments(format_args!(
+            "HOST NVME RECOVERY {lost} older notes left out\n"
+        ));
+    }
+}
+
 /// The first block `command` reaches, for a report of its failure.
 fn command_lba(command: &Command) -> u64 {
     match command {
@@ -1691,6 +1743,7 @@ impl HostDisks {
             }
             output::arguments(format_args!("{line}\n"));
         }
+        nvme_recovery_lines();
         // The longest of each part of a host disk call: the drivers' lock
         // and root change for any caller, a disk's calls inside them, and a
         // staged disk's step.
