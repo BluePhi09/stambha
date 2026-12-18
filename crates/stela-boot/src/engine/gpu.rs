@@ -4033,6 +4033,14 @@ pub(super) fn panel_brightness(
             return;
         }
         report_backlight();
+        if acpi.is_some_and(|acpi| acpi.wmi_ec_backlight()) {
+            output::arguments(format_args!(
+                "BACKLIGHT keys: the EC's backlight behind NVIDIA's WMI method takes the \
+                 brightness keys (its HOST NVIDIA WMI-EC backlight line), so the GPU's own is \
+                 left as it is\n"
+            ));
+            return;
+        }
         let props = client::backlight_props().ok();
         let raw = props.as_ref().map(|props| panel_backlight::Raw {
             name: props.name(),
