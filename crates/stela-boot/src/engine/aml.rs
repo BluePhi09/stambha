@@ -336,18 +336,22 @@ impl Provider {
             // Runtime AMD AML (`\_SB.ALIB`, e.g. from `AC0._PSR`) uses the AMD
             // Root Complex Host Bridge (`00:00.0`) SMN indirect registers
             // `0xA0`/`0xA4` to notify SMU of AC/DC state. Admit only that exact
-            // verified pair; refuse every other post-census ECAM write.
-            if ecam_memory::write(
-                &self.ecam,
-                physical,
-                bytes,
-                value,
-                |address, offset, width, piece| {
-                    pci.write_amd_root_smn(address, offset, width, piece)
-                        .map_err(|error| (address, offset, error))
-                },
-            )
-            .is_ok()
+            // verified pair, in one 32-bit access, once the census is taken: a
+            // 64-bit one at `0xA4` would write its first half and then be
+            // refused. Refuse every other ECAM write.
+            if bytes == 4
+                && !pci.before_census()
+                && ecam_memory::write(
+                    &self.ecam,
+                    physical,
+                    bytes,
+                    value,
+                    |address, offset, width, piece| {
+                        pci.write_amd_root_smn(address, offset, width, piece)
+                            .map_err(|error| (address, offset, error))
+                    },
+                )
+                .is_ok()
             {
                 return true;
             }
