@@ -1219,6 +1219,25 @@ fn a_pointer_that_does_not_start_again_leaves_the_reclaimed_touchpad_working() {
     );
 }
 #[test]
+fn a_pointer_that_restarts_behind_the_touchpad_leaves_both_working() {
+    let (mut c, h) = child_target(true, true);
+    c.initialize().unwrap();
+    c.initialize_synaptics_mouse().unwrap();
+    c.poll_synaptics().unwrap();
+    emit(&h, Port::Mouse, &wrapped([0xaa, 0, 0, 0]));
+    c.poll_synaptics().unwrap();
+    assert!(c.is_ready());
+    emit(&h, Port::Mouse, &new_packet(2000, 2500, 50, 5, 1));
+    emit(&h, Port::Mouse, &wrapped([0x09, 2, 3, 0x31]));
+    let input = c.poll_synaptics().unwrap();
+    assert!(input.inputs.contains(&Input::MouseButtons(1)));
+    assert!(
+        input
+            .child_inputs
+            .contains(&Input::Motion { dx: 2, dy: -3 })
+    );
+}
+#[test]
 fn a_mouse_port_without_a_started_pointer_is_reclaimed_without_one() {
     let (mut c, _) = child_target(true, true);
     c.initialize().unwrap();

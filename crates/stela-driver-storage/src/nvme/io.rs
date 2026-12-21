@@ -621,6 +621,9 @@ impl Controller {
         // One clock reading serves every retry delay and command deadline.
         let now = crate::Clock::ticks();
         let mut expired = self.retry_and_find_expired(now);
+        if expired != 0 {
+            expired &= !self.behind_a_discard(now);
+        }
         while expired != 0 {
             let tag = expired.trailing_zeros() as usize;
             expired &= expired - 1;
@@ -656,6 +659,35 @@ impl Controller {
                 }
             }
         }
+    }
+
+    /// The commands whose deadline waits because the disk is erasing: every
+    /// one but the discards, while a discard is inside its own deadline and
+    /// the controller does not report a failure. A cheap SSD serves nothing
+    /// while it erases, and aborting the reads behind a discard would reset
+    /// the disk in the middle of it, the discard to begin again. The
+    /// discards' own deadlines still run, so a disk that died is found by
+    /// the first of them. A flush holds nothing back: macOS sends them all
+    /// the time, and a disk that stopped answering must be found by the
+    /// writes beside one.
+    fn behind_a_discard(&self, now: u64) -> u64 {
+        let (mut others, mut erasing) = (0, false);
+        for (tag, held) in self.tags.iter().enumerate() {
+            match held {
+                Tag::Running {
+                    command: Command::Discard { .. },
+                    deadline,
+                    ..
+                } => erasing |= !deadline.passed_at(now),
+                _ => others |= 1 << tag,
+            }
+        }
+        let healthy = || {
+            self.registers
+                .read32(STATUS)
+                .is_ok_and(|status| status != REMOVED && status & FATAL == 0)
+        };
+        if erasing && healthy() { others } else { 0 }
     }
 
     /// Run all due retries before issuing any Abort. The same counter

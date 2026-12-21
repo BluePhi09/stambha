@@ -1320,10 +1320,14 @@ impl<R: Radio> Keeper<R> {
                             ssid: self.network.ssid.clone(),
                         });
                     }
-                    self.failed(
-                        now,
-                        format!("{}: SAE authentication ended: {failure}", R::NAME),
-                    );
+                    // A WPA3-only network's joins all end here, so a radio
+                    // that resets itself after unheard ones counts them here.
+                    let ended = self.link.join_ended();
+                    let mut message = format!("{}: SAE authentication ended: {failure}", R::NAME);
+                    if !ended.is_empty() {
+                        message.push_str(&format!(" ({ended})"));
+                    }
+                    self.failed(now, message);
                 }
                 Event::SaeEnded(_) => {}
                 Event::Unsupported(operation) => {

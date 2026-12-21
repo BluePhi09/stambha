@@ -1513,6 +1513,38 @@ fn a_slow_discard_or_flush_keeps_thirty_seconds_and_a_write_ten() {
     assert_eq!(disk.controller.borrow().aborts.len(), 1);
 }
 
+/// A cheap SSD serves nothing while it erases: a write behind a discard is
+/// not aborted at its own 10 s, and both are once the discard's 30 s end.
+#[test]
+fn a_write_behind_a_discard_waits_for_the_discard_s_own_deadline() {
+    let _clock = crate::test_clock::virtualize();
+    let mut fixture = Fixture::new();
+    let disk = &mut fixture.disk;
+    disk.controller.borrow_mut().command_timeout_us = COMMAND_TIMEOUT_US;
+    let clock = disk.controller.borrow().clock;
+    let erase = disk
+        .start(Command::Discard {
+            extents: vec![crate::block::Extent {
+                lba: 0,
+                blocks: 1024,
+            }],
+        })
+        .unwrap();
+    let write = disk
+        .start(Command::Write {
+            lba: 0,
+            data: vec![0; 512],
+            fua: false,
+        })
+        .unwrap();
+    crate::test_clock::advance(clock, 30_000_000 - 1);
+    assert_eq!(disk.finish(write), None);
+    assert!(disk.controller.borrow().aborts.is_empty(), "still erasing");
+    crate::test_clock::advance(clock, 1);
+    assert_eq!(disk.finish(erase), None);
+    assert_eq!(disk.controller.borrow().aborts.len(), 2);
+}
+
 /// Every kind of recovery note comes back from its two words with its
 /// fields, extremes included; an unwritten slot is no note.
 #[test]

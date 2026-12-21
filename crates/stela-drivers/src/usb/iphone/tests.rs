@@ -290,8 +290,10 @@ fn attach_reads_the_address_enables_ncm_and_selects_the_bulk_alternate() {
         .unwrap();
     assert!(address < enabled && enabled < selected);
     assert_eq!(hardware.borrow().configuration_seen_before_endpoints, [3]);
-    // A frame leaves bare, and an NCM block brings its datagram in.
+    // A frame leaves bare once the phone's link is up, and an NCM block
+    // brings its datagram in.
     let frame = vec![0x5a; 60];
+    link.up = true;
     link.transmit(&frame).unwrap();
     assert_eq!(hardware.borrow().outgoing, vec![frame.clone()]);
     hardware.borrow_mut().extend_bulk(7, [ncm_block(&[&frame])]);
