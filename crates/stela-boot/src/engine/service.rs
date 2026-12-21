@@ -124,10 +124,11 @@ const NETWORK_IDLE_MILLIS: u64 = 3;
 const INPUTS: usize = 0;
 const LOGS: usize = 1;
 const NETWORK: usize = 2;
-const BLUETOOTH: usize = 3;
-const NOR: usize = 4;
-const RESTORE: usize = 5;
-const TURN_PARTS: usize = 6;
+const HOST_NETWORK: usize = 3;
+const BLUETOOTH: usize = 4;
+const NOR: usize = 5;
+const RESTORE: usize = 6;
+const TURN_PARTS: usize = 7;
 
 /// The host interfaces the service owns for the whole run.
 pub(super) struct Service {
@@ -496,6 +497,18 @@ impl Service {
                     "{} sent={sent}/{to_send} read={read} cut={cut} keeper={keeper}",
                     split.line(took, hz)
                 )
+            });
+        }
+        // An install's own network, which its restore uses minutes apart.
+        if let Some(experiment) = restore.as_mut().filter(|experiment| {
+            experiment.network_due() && due(HOST_NETWORK, true, &mut turn)
+        }) {
+            let slowest = experiment.keep_network(network.as_mut());
+            lap.part_of(Part::Network, |_| {
+                let keeper = slowest.map_or(String::from("-"), |(step, us)| {
+                    format!("{}:{us}", step.replace(' ', "_"))
+                });
+                format!(" install_network keeper={keeper}")
             });
         }
         if let Some(bluetooth) = bluetooth
