@@ -173,13 +173,17 @@ pub struct ExtendedPlanes {
     pub layers: u32,
     /// The address of the first texel's color word and alpha byte in an
     /// IOSurface's planes, and their bytes per row; zero for a texture of
-    /// half floats.
+    /// half floats, and alpha's for a surface of one plane (`BGR10_XR`),
+    /// whose image is opaque and which the format's own encoding converts.
     pub color: u64,
     pub color_bytes_per_row: u32,
     pub alpha: u64,
     pub alpha_bytes_per_row: u32,
     pub loads: bool,
     pub stores: bool,
+    /// They are the attachment's resolve texture's, which the pass stores
+    /// when its store action resolves.
+    pub resolved: bool,
     /// The pass converts only what it drew of an IOSurface's planes: it
     /// loads them, into a working image that holds them or through its
     /// decode, so the rest of what it would encode keeps their codes.
@@ -205,8 +209,8 @@ pub struct ExtendedPlanes {
     /// The copies between the device copy's planes and the planes' rows,
     /// the first plane's and the second's: before the pass they refresh
     /// the copy when it is `copy_stale`, and after an encode of
-    /// [`Self::STAGED_TEXELS`] or more, which writes the copy alone, they
-    /// move what it wrote into the rows.
+    /// [`Self::STAGED_TEXELS`] or more, or any of a surface of one plane,
+    /// which writes the copy alone, they move what it wrote into the rows.
     pub copy_rows: [Option<super::device::resources::RowCopy>; 2],
     /// Another texture over the surface wrote its planes since the device
     /// copy was refreshed, or the guest did not name the surface.

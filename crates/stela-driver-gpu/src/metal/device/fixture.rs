@@ -276,6 +276,8 @@ pub(crate) struct MockBackend {
     /// The bytes of each host image copy into an image, which copies out
     /// of it read back.
     pub(crate) image_bytes: BTreeMap<u64, Vec<u8>>,
+    /// The image views made, in order.
+    pub(crate) image_views: Vec<(ImageView, Image, ImageViewInfo)>,
     /// The host's view of each memory mapped through `host_bytes`, which a
     /// submitted copy of an image to its buffer fills from `image_bytes`,
     /// as the GPU would.
@@ -483,8 +485,10 @@ impl Backend for MockBackend {
         };
         Ok((Image(self.id()), requirements))
     }
-    fn create_image_view(&mut self, _: Image, _: &ImageViewInfo) -> Result<ImageView> {
-        Ok(ImageView(self.id()))
+    fn create_image_view(&mut self, image: Image, info: &ImageViewInfo) -> Result<ImageView> {
+        let view = ImageView(self.id());
+        self.image_views.push((view, image, *info));
+        Ok(view)
     }
     fn create_buffer_view(&mut self, _: Buffer, _: &BufferViewInfo) -> Result<BufferView> {
         Ok(BufferView(self.id()))

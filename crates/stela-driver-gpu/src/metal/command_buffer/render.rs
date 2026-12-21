@@ -646,7 +646,11 @@ impl CommandBuffer {
             let Some(planes) = planes else { continue };
             // A store action set after the pass began decides its end.
             let stores = pass.color[index].as_ref().is_some_and(|color| {
-                !color.memoryless && color.store_op == AttachmentStoreOp::Store
+                if planes.resolved {
+                    color.resolve.is_some() && color.store_action.resolves()
+                } else {
+                    !color.memoryless && color.store_op == AttachmentStoreOp::Store
+                }
             });
             // Another texture over the surface wrote its planes since its
             // device copy was refreshed: the copy holds them again before
@@ -681,16 +685,21 @@ impl CommandBuffer {
             // The staged encodes' areas, which copies move into the planes
             // once every encode of the pass wrote the device copy.
             let mut staged = Vec::new();
+            // The encoding of a surface of one plane writes one address, so
+            // where the surface has a device copy each encode is staged.
+            let one_plane = planes.color != 0 && planes.alpha == 0;
             for &area in areas {
                 let stages = planes.copy.is_some()
-                    && planes.copy_rows.iter().all(Option::is_some)
+                    && planes.copy_rows[0].is_some()
+                    && (one_plane || planes.copy_rows[1].is_some())
                     && !begins
                     && stamp == 0
                     && planes.layers == 1
                     && {
                         let [width, height] = area.map_or(planes.extent, |[_, _, w, h]| [w, h]);
-                        u64::from(width) * u64::from(height)
-                            >= u64::from(ExtendedPlanes::STAGED_TEXELS)
+                        one_plane
+                            || u64::from(width) * u64::from(height)
+                                >= u64::from(ExtendedPlanes::STAGED_TEXELS)
                     };
                 let converted = if stages {
                     staged_conversion(planes, area)?
