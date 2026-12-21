@@ -4027,7 +4027,7 @@ fn start_devices(
                     firmware.as_deref(),
                     gpu::Sizing {
                         setting: options.display_setting(),
-                        free: handoff.host_free,
+                        ram: handoff.host_ram,
                     },
                     &mut fallback,
                 );

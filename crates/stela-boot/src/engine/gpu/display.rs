@@ -802,8 +802,8 @@ pub(in crate::engine) fn take(wanted: (usize, usize), firmware: Shown<'_>, size:
 /// started, where no display was taken before.
 ///
 /// The size is `--display-size`'s where it names one; else, on a PC with
-/// little RAM whose GPU that draws is integrated, a smaller size of the
-/// panel's shape (`display_choice::choose`), which its scaler fills.
+/// little RAM whose GPU that draws is integrated, a smaller one the display
+/// shows (`display_choice::choose`).
 pub(in crate::engine) fn take_from(
     first: usize,
     wanted: (usize, usize),
@@ -836,12 +836,19 @@ pub(in crate::engine) fn take_from(
             true => RETURN_SECONDS.saturating_mul(gpu.tsc_hz),
             false => 0,
         };
-        // Whether the GPU that draws this display's frames is integrated,
-        // so macOS's buffers take the PC's RAM.
-        let integrated = super::gate::metal_choice(bound, Some(index))
+        // The GPU that is to draw this display's frames, in the order
+        // `gate::open_from` tries them: the ones before `first` opened no
+        // Metal device. Where it is integrated, macOS's buffers take the
+        // PC's RAM.
+        let chosen = super::gate::metal_choice(bound, Some(index));
+        let drawing = chosen
             .serve
-            .first()
-            .is_some_and(|&drawing| super::gate::integrated(drawing, &bound[drawing]));
+            .iter()
+            .chain(&chosen.display_only)
+            .copied()
+            .find(|&drawing| drawing >= first);
+        let integrated =
+            drawing.is_some_and(|drawing| super::gate::integrated(drawing, &bound[drawing]));
         let pause = || {
             let step = host::rdtsc();
             while host::rdtsc().wrapping_sub(step) < gpu.tsc_hz / 1000 * RETURN_STEP_MILLIS {
@@ -860,24 +867,10 @@ pub(in crate::engine) fn take_from(
                 pause();
                 continue;
             }
-            // The panel's own size, from which a smaller one is chosen, is
-            // read only where the setting and the PC's RAM ask for one.
-            let choose =
-                |native| display_choice::choose(sizing.setting, sizing.free, integrated, native);
-            let choice = match choose(None) {
-                display_choice::Choice::Kept(display_choice::Kept::Unknown) => {
-                    choose(kms::native_size(&mut Node(fd)).ok().flatten())
-                }
-                choice => choice,
-            };
-            match Display::take_fitting(
-                Node(fd),
-                match choice.size() {
-                    Some(size) => kms::Wanted::Size(size),
-                    None => kms::Wanted::Native(wanted),
-                },
-                &stela_soc::dcp::modes::advertisable,
-            ) {
+            let choice = display_choice::choose(sizing.setting, sizing.ram, integrated, || {
+                screens_of(kms::screens(&mut Node(fd)))
+            });
+            match take_as(name, fd, wanted, choice) {
                 Err(DisplayError::NoOutput) if patient => pause(),
                 result => break (result, absent, choice),
             }
@@ -895,62 +888,8 @@ pub(in crate::engine) fn take_from(
                         "GPU {name}: display detected after {waited_ms} ms\n"
                     ));
                 }
-                let (width, height) = display.size();
-                output::arguments(format_args!(
-                    "GPU {name}: display runs {width}x{height} at {} mHz\n",
-                    display.refresh_millihertz()
-                ));
-                crate::engine::ident::set(
-                    crate::engine::ident::Kind::Display,
-                    format_args!(
-                        "{width}x{height} at {} mHz on an output of GPU {name}",
-                        display.refresh_millihertz()
-                    ),
-                );
-                match choice {
-                    display_choice::Choice::Asked(asked) => output::arguments(format_args!(
-                        "GPU {name}: {}\n",
-                        asked_size(asked, (width, height), display.scaled_first())
-                    )),
-                    _ => {
-                        if let Some(line) =
-                            display_choice::describe(choice, sizing.free, (width, height))
-                        {
-                            output::arguments(format_args!("GPU {name}: {line}\n"));
-                        }
-                        let share = crate::native_memory::gpu_share();
-                        if let display_choice::Choice::Kept(_) = choice
-                            && let Some(hint) = large_panel(name, (width, height), share)
-                        {
-                            output::arguments(format_args!("{hint}\n"));
-                        }
-                    }
-                }
-                if choice.size().is_none() && !display.preferred_listed() {
-                    output::arguments(format_args!(
-                        "GPU {name}: the output lists no preferred mode (its EDID marks none, or \
-                         Linux left out the monitor's own mode as past the link's clock), so it \
-                         runs its first listed mode, as Linux does\n"
-                    ));
-                }
-                report_ports(name, &display);
-                // A GPU that serves no Metal device shows what another
-                // draws: the display is wired to it (a laptop's panel on its
-                // integrated GPU), and each frame is copied into its buffer.
-                let chosen = super::gate::metal_choice(bound, Some(index));
-                if !chosen.serve.contains(&index)
-                    && let Some(&drawing) = chosen.serve.first()
-                {
-                    output::arguments(format_args!(
-                        "GPU {name}: the connected display is on this GPU, so it shows the \
-                         frames GPU {} draws, each copied into its buffer and flipped on its \
-                         own vblank\n",
-                        bound[drawing].name
-                    ));
-                }
+                report_taken(name, index, &mut display, choice, sizing.ram, drawing);
                 TAKEN_INDEX.store(index, Ordering::Relaxed);
-                report_outputs(name, &display);
-                report_listings(name, &mut display);
                 crate::status::take_screen(Some(screen(&display)));
                 for (_, fd) in waiting.drain(..) {
                     client::close_descriptor(fd);
@@ -976,6 +915,113 @@ pub(in crate::engine) fn take_from(
             }
         }
     }
+}
+
+/// The displays [`kms::screens`] read, as the choice of a size sees them;
+/// none where the driver refused the read, and no size is chosen.
+fn screens_of(read: Result<Vec<kms::Screen>, DisplayError>) -> Vec<display_choice::Screen> {
+    read.unwrap_or_default()
+        .into_iter()
+        .map(|screen| display_choice::Screen {
+            native: screen.native,
+            sizes: screen.sizes,
+            scales: screen.scales,
+            follows: screen.follows,
+        })
+        .collect()
+}
+
+/// Take the display of the GPU `name`, whose node is `fd`, in `choice`'s
+/// size, else as [`kms::Wanted::Native`] of the firmware's `wanted` pixels.
+/// A size never costs the picture: where the driver refuses it, the display
+/// is taken as if none had been given, and so it is where one chosen on its
+/// own gave way to another size.
+fn take_as(
+    name: &str,
+    fd: c_int,
+    wanted: (u32, u32),
+    choice: display_choice::Choice,
+) -> Result<Display<Node>, DisplayError> {
+    let take = |wanted: kms::Wanted| {
+        Display::take_fitting(Node(fd), wanted, &stela_soc::dcp::modes::advertisable)
+    };
+    if let Some(size) = choice.size() {
+        let asked = matches!(choice, display_choice::Choice::Asked(_));
+        match take(kms::Wanted::Size(size)) {
+            Ok(display) if asked || display.size() == size => return Ok(display),
+            // Its outputs off and its buffers given back; no console draws
+            // on them yet.
+            Ok(display) => {
+                let Node(_) = display.release();
+            }
+            Err(DisplayError::NoOutput) => return Err(DisplayError::NoOutput),
+            Err(error) => output::arguments(format_args!(
+                "GPU {name}: the display refused {}x{}: {error:?}; it is taken in its own size\n",
+                size.0, size.1
+            )),
+        }
+    }
+    take(kms::Wanted::Native(wanted))
+}
+
+/// The lines for the `display` the bound GPU `name` at `index` took in
+/// `choice`'s size, whose frames the GPU `drawing` draws.
+fn report_taken(
+    name: &str,
+    index: usize,
+    display: &mut Display<Node>,
+    choice: display_choice::Choice,
+    ram: display_choice::Ram,
+    drawing: Option<usize>,
+) {
+    let (width, height) = display.size();
+    output::arguments(format_args!(
+        "GPU {name}: display runs {width}x{height} at {} mHz\n",
+        display.refresh_millihertz()
+    ));
+    crate::engine::ident::set(
+        crate::engine::ident::Kind::Display,
+        format_args!(
+            "{width}x{height} at {} mHz on an output of GPU {name}",
+            display.refresh_millihertz()
+        ),
+    );
+    if let display_choice::Choice::Asked(asked) = choice {
+        output::arguments(format_args!(
+            "GPU {name}: {}\n",
+            asked_size(asked, (width, height), display.scaled_first())
+        ));
+    }
+    if let Some(line) = display_choice::describe(choice, ram, (width, height)) {
+        output::arguments(format_args!("GPU {name}: {line}\n"));
+    }
+    if let display_choice::Choice::Kept(_) = choice
+        && let Some(hint) = large_panel(name, (width, height), crate::native_memory::gpu_share())
+    {
+        output::arguments(format_args!("{hint}\n"));
+    }
+    if choice.size().is_none() && !display.preferred_listed() {
+        output::arguments(format_args!(
+            "GPU {name}: the output lists no preferred mode (its EDID marks none, or Linux left \
+             out the monitor's own mode as past the link's clock), so it runs its first listed \
+             mode, as Linux does\n"
+        ));
+    }
+    report_ports(name, display);
+    // A GPU that serves no Metal device shows what another draws: the
+    // display is wired to it (a laptop's panel on its integrated GPU), and
+    // each frame is copied into its buffer.
+    if let Some(drawing) = drawing.filter(|&drawing| drawing != index)
+        && let Some(gpu) = super::installed()
+    {
+        output::arguments(format_args!(
+            "GPU {name}: the connected display is on this GPU, so it shows the frames GPU {} \
+             draws, each copied into its buffer and flipped on its own vblank\n",
+            gpu.start.bound[drawing].name
+        ));
+    }
+    report_outputs(name, display);
+    report_listings(name, display);
 }
 
 /// The mode of the display [`take`] took, before the board's DCP takes it.

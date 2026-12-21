@@ -766,23 +766,51 @@ pub fn survey<D: Drm>(drm: &mut D) -> Result<Vec<Seen>, Error> {
         .collect()
 }
 
-/// The size of the native mode ([`native`]) of the connected output a take
-/// sets first: the one the firmware lit, else the first in DRM's order with
-/// a mode. A smaller [`Wanted::Size`] is scaled from this mode. `None`
-/// where no connected output lists a mode.
-pub fn native_size<D: Drm>(drm: &mut D) -> Result<Option<(u32, u32)>, Error> {
-    let (_, connectors) = resources(drm)?;
-    let mut first: Option<(bool, (u32, u32))> = None;
+/// A connected output as the choice of a smaller picture sees it
+/// ([`screens`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Screen {
+    /// The size of its native mode ([`native`]), which its scaler fills.
+    pub native: (u32, u32),
+    /// The sizes of the progressive modes it lists.
+    pub sizes: Vec<(u32, u32)>,
+    /// Giving the picture its size, it scales a size it does not list up to
+    /// its native mode ([`Wanted::Size`]).
+    pub scales: bool,
+    /// Showing another output's picture, it scales it so ([`follow`]).
+    /// An Intel laptop's panel scales only its own.
+    pub follows: bool,
+}
+
+/// The connected outputs with a mode that a controller reaches, in the
+/// order a take looks at them: the ones the firmware lit first, then DRM's
+/// order. A scaler that cannot be read counts as none.
+pub fn screens<D: Drm>(drm: &mut D) -> Result<Vec<Screen>, Error> {
+    let (crtcs, connectors) = resources(drm)?;
+    let mut screens = Vec::new();
     for id in connectors {
         let found = output(drm, id)?;
-        let Some(mode) = native(&found.modes).filter(|_| found.connected) else {
+        if !found.connected || reach(drm, &found.encoders, &crtcs)? == 0 {
+            continue;
+        }
+        let Some(own) = native(&found.modes) else {
             continue;
         };
-        if first.is_none_or(|(lit, _)| found.lit && !lit) {
-            first = Some((found.lit, size_of_mode(&mode)));
-        }
+        let screen = Screen {
+            native: size_of_mode(&own),
+            sizes: found
+                .modes
+                .iter()
+                .filter(|mode| mode.flags & INTERLACED == 0)
+                .map(size_of_mode)
+                .collect(),
+            scales: matches!(scaling_property(drm, id, false), Ok(Some(_))),
+            follows: matches!(scaler(drm, id), Ok(Some(_))),
+        };
+        screens.push((found.lit, screen));
     }
-    Ok(first.map(|(_, size)| size))
+    screens.sort_by_key(|(lit, _)| !lit);
+    Ok(screens.into_iter().map(|(_, screen)| screen).collect())
 }
 
 /// Whether connector `id` has a display as the driver last detected it.

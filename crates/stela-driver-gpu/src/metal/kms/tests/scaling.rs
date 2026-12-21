@@ -364,6 +364,24 @@ fn a_smaller_size_the_panel_lists_no_mode_of_is_scaled_into_its_native_mode() {
     assert!(listed.scalings.is_empty());
 }
 
+/// A driver that refuses the made mode leaves no display, not the panel's
+/// own mode, so whoever chose the size on its own takes the native mode
+/// after it, which the refused take left free to set.
+#[test]
+fn a_refused_made_mode_fails_the_take_and_the_native_mode_can_follow() {
+    let native = at(8, 6, PREFERRED, 60);
+    let mut card = Card::new(vec![native]);
+    card.scaler = true;
+    card.set_error = Some(-22);
+    let refused = Display::take_fitting(&mut card, Wanted::Size((4, 3)), &|_, _, _| true)
+        .map(|display| display.size());
+    assert_eq!(refused, Err(Error::Request(-22)));
+    let own = Display::take_fitting(&mut card, Wanted::Native((8, 6)), &|_, _, _| true)
+        .map(|display| (display.size(), display.scaled_first()));
+    assert_eq!(own, Ok(((8, 6), None)));
+    assert_eq!(card.set.map(|(mode, _)| mode), Some(native));
+}
+
 #[test]
 fn a_scaled_mode_keeps_the_native_timing_and_names_its_size() {
     let native = ModeInfo {

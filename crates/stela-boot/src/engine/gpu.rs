@@ -3692,14 +3692,13 @@ pub(super) fn kexts() -> Vec<stela_loader::aux_kc::Kext<'static>> {
 }
 
 /// What sizes the display a GPU takes: `--display-size`'s setting, and the
-/// host's free RAM the memory plan split, with which a PC on the low-memory
-/// profile whose integrated GPU draws takes a smaller size of its panel
-/// ([`stela_boot_core::display_choice::choose`]).
+/// host's RAM, as a PC with 8 GB or less whose integrated GPU draws takes a
+/// smaller size of its panel ([`stela_boot_core::display_choice::choose`]).
 #[derive(Clone, Copy, Debug)]
 #[cfg_attr(not(feature = "nvk"), allow(dead_code))]
 pub(super) struct Sizing {
     pub(super) setting: stela_boot_core::display_choice::Setting,
-    pub(super) free: u64,
+    pub(super) ram: stela_boot_core::display_choice::Ram,
 }
 
 /// Takes the display for the GPUs [`open`] bound, in the monitor's own mode

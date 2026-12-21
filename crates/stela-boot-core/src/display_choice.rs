@@ -9,10 +9,10 @@
 //! Liquid Glass's blur target, which macOS makes at twice the screen's size
 //! in each direction. Every full-screen buffer, that one among them, shrinks
 //! only with the screen macOS is told of. On such a PC the display is taken
-//! in a smaller size of the panel's shape ([`smaller`]), which the panel's
-//! scaler fills (`--display-size`'s path), unless `--display-size` names a
-//! size or `native`.
-use alloc::{format, string::String};
+//! in a smaller size of its shape ([`choose`]), one its scaler fills or one
+//! it lists, unless `--display-size` names a size or `native`.
+use alloc::{format, string::String, vec::Vec};
+use core::cmp::Reverse;
 
 use crate::host_memory::{LOW_MEMORY_FREE, low_memory};
 
@@ -20,14 +20,20 @@ use crate::host_memory::{LOW_MEMORY_FREE, low_memory};
 /// smallest screen macOS lays its windows out for. Lowered sizes are 768
 /// tall but for narrow shapes; Setup has not been tried at that height.
 pub const LEAST: (u32, u32) = (1024, 768);
-/// The most pixels a lowered size has: 1440x900's, a 13-inch MacBook Air's
-/// screen. A panel within it keeps its own size; its 2x blur target is
-/// about 40 MB, where the 3840x2160 one that failed was 66 MB.
+/// The most pixels a lowered size has where one can be had: 1440x900's, a
+/// 13-inch MacBook Air's screen. A panel within it keeps its own size; its
+/// 2x blur target is about 40 MB, where the 3840x2160 one that failed was
+/// 66 MB.
 pub const MOST_PIXELS: u64 = 1440 * 900;
 /// A lowered size is taken only where it has at most this percentage of
 /// the panel's pixels: past it, the scaled picture is softer for little
 /// memory back.
 pub const MOST_PERCENT: u64 = 75;
+/// The installed RAM from which a PC is not an 8 GB one. A PC may have less
+/// than [`LOW_MEMORY_FREE`] free with more installed: an APU with 12 GB
+/// whose firmware gives its graphics 4 GB of its own. Past 8 GB for what
+/// some firmware lists beside the modules, such as its flash chip.
+pub const INSTALLED_BELOW: u64 = 9 << 30;
 /// Where the line tells a person to put `--display-size`.
 const WHERE: &str = "to the line of the entry it starts in \\EFI\\stela\\choices.cfg (or to \
                      \\EFI\\stela\\stela.cfg without a menu)";
@@ -54,20 +60,67 @@ impl Setting {
     }
 }
 
+/// The PC's RAM in bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ram {
+    /// Free as the memory plan split it (`HOST MEMORY free=`).
+    pub free: u64,
+    /// What the firmware's SMBIOS table says is installed, `None` where it
+    /// does not say.
+    pub installed: Option<u64>,
+}
+
+impl Ram {
+    /// Whether this is a PC with 8 GB of RAM or less: on the low-memory
+    /// profile ([`low_memory`]), its installed RAM, where known, no more.
+    /// Free RAM alone decides where it is not: 8 GB PCs show 6.2 to 7.5 GiB
+    /// free, 12 GB ones about 11.
+    pub fn little(self) -> bool {
+        low_memory(self.free) && self.installed.is_none_or(|bytes| bytes < INSTALLED_BELOW)
+    }
+}
+
+impl core::fmt::Display for Ram {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let free = self.free >> 20;
+        match self.installed {
+            Some(installed) => write!(f, "{}M of RAM, {free}M of it free", installed >> 20),
+            None => write!(f, "{free}M of RAM free"),
+        }
+    }
+}
+
+/// A connected display, as the GPU's driver reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Screen {
+    /// Its own size.
+    pub native: (u32, u32),
+    /// The sizes it lists.
+    pub sizes: Vec<(u32, u32)>,
+    /// It fills itself with a smaller size it does not list, where it gives
+    /// the picture its size.
+    pub scales: bool,
+    /// It does so with another display's picture.
+    pub follows: bool,
+}
+
 /// Why the display keeps the panel's own size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kept {
     /// `--display-size native`.
     Setting,
-    /// The PC has at least [`LOW_MEMORY_FREE`] free.
+    /// The PC has more than 8 GB ([`Ram::little`]).
     Memory,
     /// The GPU that draws has memory of its own.
     Discrete,
-    /// No connected output listed a mode to size from.
+    /// No connected display listed a mode to size from.
     Unknown,
     /// The panel, of this size, has no smaller size worth taking
     /// ([`smaller`]).
     Small((u32, u32)),
+    /// No smaller size shows on every connected display, the first of this
+    /// size.
+    Unshown((u32, u32)),
 }
 
 /// The size the display is taken in.
@@ -103,6 +156,12 @@ fn even(value: u64) -> u32 {
     u32::try_from((value + 1) & !1).unwrap_or(u32::MAX)
 }
 
+/// Whether `size` is smaller than `native` both ways and saves enough of
+/// its pixels ([`MOST_PERCENT`]).
+fn saves(size: (u32, u32), native: (u32, u32)) -> bool {
+    size.0 < native.0 && size.1 < native.1 && pixels(size) * 100 <= pixels(native) * MOST_PERCENT
+}
+
 /// The size a `native` panel is lowered to, or `None` where it keeps its
 /// own: one within [`MOST_PIXELS`] and at least [`LEAST`] each way, of the
 /// panel's shape. The panel's size halved or thirded where that is such a
@@ -134,43 +193,101 @@ pub fn smaller(native: (u32, u32)) -> Option<(u32, u32)> {
         let tall = even(tall);
         (even(w * u64::from(tall) / h), tall)
     });
-    let percent = pixels(size) * 100 / pixels(native);
-    (size.0 < width && size.1 < height && percent <= MOST_PERCENT).then_some(size)
+    saves(size, native).then_some(size)
 }
 
-/// The display's size for `setting`, on a PC with `free` bytes of RAM free
-/// (`HOST MEMORY free=`) whose GPU that draws is integrated where
-/// `integrated`, its first output's panel `native` in size where one is
-/// connected. The person's `--display-size` always wins. Else the size is
-/// lowered only on the low-memory profile ([`low_memory`], 8 GB PCs) with
-/// an integrated GPU drawing in its share of that RAM.
-pub fn choose(setting: Setting, free: u64, integrated: bool, native: Option<(u32, u32)>) -> Choice {
-    match setting {
-        Setting::Size(size) => return Choice::Asked(size),
-        Setting::Native => return Choice::Kept(Kept::Setting),
-        Setting::Auto => {}
+/// Whether sizes `a` and `b` have the same shape, within 1%: 1366x768 is
+/// 16:9.
+fn same_shape(a: (u32, u32), b: (u32, u32)) -> bool {
+    let across = u64::from(a.0) * u64::from(b.1);
+    let down = u64::from(a.1) * u64::from(b.0);
+    across.abs_diff(down) * 100 <= down
+}
+
+/// Whether every one of `screens` shows a picture of `size`, as the take
+/// sets them: where one lists it, that one gives it and the others list it
+/// or scale it up; where none does, the first that scales one it does not
+/// list gives it.
+fn all_show(screens: &[Screen], size: (u32, u32)) -> bool {
+    let lists = |screen: &Screen| screen.sizes.contains(&size);
+    let holds = |screen: &Screen| size.0 <= screen.native.0 && size.1 <= screen.native.1;
+    let follows = |screen: &Screen| lists(screen) || (screen.follows && holds(screen));
+    if screens.iter().any(lists) {
+        return screens.iter().all(follows);
     }
-    if !low_memory(free) {
-        return Choice::Kept(Kept::Memory);
-    }
-    if !integrated {
-        return Choice::Kept(Kept::Discrete);
-    }
-    let Some(native) = native else {
+    let Some(gives) = screens
+        .iter()
+        .position(|screen| screen.scales && holds(screen))
+    else {
+        return false;
+    };
+    screens
+        .iter()
+        .enumerate()
+        .all(|(index, screen)| index == gives || follows(screen))
+}
+
+/// The size for `screens`, the first of which gives the picture its shape.
+/// [`smaller`]'s where every one of them shows it, so that lowering turns
+/// no display off that showed the panel's own size; else a size one lists
+/// that they all show, of the first's shape and worth it: the largest
+/// within [`MOST_PIXELS`], else the smallest past it. An Intel PC's HDMI or
+/// DisplayPort monitor scales nothing, so only its listed sizes serve.
+fn lowered(screens: &[Screen]) -> Choice {
+    let Some(first) = screens.first() else {
         return Choice::Kept(Kept::Unknown);
     };
-    match smaller(native) {
-        Some(size) => Choice::Lowered { native, size },
-        None => Choice::Kept(Kept::Small(native)),
+    let native = first.native;
+    let Some(best) = smaller(native) else {
+        return Choice::Kept(Kept::Small(native));
+    };
+    let mut listed: Vec<(u32, u32)> = screens
+        .iter()
+        .flat_map(|screen| screen.sizes.iter().copied())
+        .filter(|&size| {
+            size.0 >= LEAST.0
+                && size.1 >= LEAST.1
+                && same_shape(size, native)
+                && saves(size, native)
+        })
+        .collect();
+    listed.sort_by_key(|&size| match pixels(size) {
+        within if within <= MOST_PIXELS => (0, Reverse(within), 0),
+        past => (1, Reverse(0), past),
+    });
+    core::iter::once(best)
+        .chain(listed)
+        .find(|&size| all_show(screens, size))
+        .map_or(Choice::Kept(Kept::Unshown(native)), |size| {
+            Choice::Lowered { native, size }
+        })
+}
+
+/// The display's size for `setting`, on a PC with `ram` whose GPU that
+/// draws is integrated where `integrated`. `screens` reads the connected
+/// displays, the one that gives the picture first; it is called only where
+/// they decide. The person's `--display-size` always wins. Else the size is
+/// lowered only on a PC with 8 GB or less ([`Ram::little`]) with an
+/// integrated GPU drawing in its share of that RAM.
+pub fn choose(
+    setting: Setting,
+    ram: Ram,
+    integrated: bool,
+    screens: impl FnOnce() -> Vec<Screen>,
+) -> Choice {
+    match setting {
+        Setting::Size(size) => Choice::Asked(size),
+        Setting::Native => Choice::Kept(Kept::Setting),
+        Setting::Auto if !ram.little() => Choice::Kept(Kept::Memory),
+        Setting::Auto if !integrated => Choice::Kept(Kept::Discrete),
+        Setting::Auto => lowered(&screens()),
     }
 }
 
-/// The boot log's `DISPLAY SIZE` words for `choice` on a PC with `free`
-/// bytes free, whose display then runs `shown`: what was chosen, why, and
-/// how to change it. None for [`Choice::Asked`], which its own line
-/// reports.
-pub fn describe(choice: Choice, free: u64, shown: (u32, u32)) -> Option<String> {
-    let mib = |bytes: u64| bytes >> 20;
+/// The boot log's `DISPLAY SIZE` words for `choice` on a PC with `ram`,
+/// whose display then runs `shown`: what was chosen, why, and how to change
+/// it. None for [`Choice::Asked`], which its own line reports.
+pub fn describe(choice: Choice, ram: Ram, shown: (u32, u32)) -> Option<String> {
     let kept = |why: String| {
         format!(
             "DISPLAY SIZE {}x{}, no smaller size chosen: {why}",
@@ -180,62 +297,48 @@ pub fn describe(choice: Choice, free: u64, shown: (u32, u32)) -> Option<String> 
     Some(match choice {
         Choice::Asked(_) => return None,
         Choice::Lowered { native, size } if shown == size => format!(
-            "DISPLAY SIZE {}x{} in place of the panel's {}x{}, chosen on its own: this PC has \
-             {}M of RAM free, under the {}M of an 8 GB PC, and its integrated GPU draws in a \
-             share of that RAM, which macOS's full-screen buffers ran out on 8 GB PCs (the \
-             blur macOS makes at twice the screen's size, 3840x2160 on a 1920x1080 panel). \
-             The panel's scaler fills it with the picture, each full-screen buffer {}% of the \
-             native size's; text is softer. Add `--display-size native` {WHERE} to keep the \
-             panel's own size, or `--display-size WIDTHxHEIGHT` for another",
+            "DISPLAY SIZE {}x{} in place of the display's own {}x{}, chosen on its own: this PC \
+             has {ram}, and its built-in graphics draw macOS in a share of it, which macOS's \
+             full-screen buffers ran out on 8 GB PCs (Setup stayed black). Each of them now \
+             takes {}% of what the display's own size needs; text is softer, and a monitor \
+             connected later shows only if it lists this size or scales it. Add \
+             `--display-size native` {WHERE} to keep the display's own size, or \
+             `--display-size WIDTHxHEIGHT` for another",
             size.0,
             size.1,
             native.0,
             native.1,
-            mib(free),
-            mib(LOW_MEMORY_FREE),
             pixels(size) * 100 / pixels(native).max(1),
         ),
         Choice::Lowered { native, size } => format!(
-            "DISPLAY SIZE {}x{} was chosen on its own in place of the panel's {}x{} for this \
-             PC's {}M of RAM free and its integrated GPU, but no output lists that size or can \
-             scale to it, so it runs {}x{}. `--display-size WIDTHxHEIGHT` {WHERE} picks a \
-             size an output lists, `--display-size native` stops the choice",
-            size.0,
-            size.1,
-            native.0,
-            native.1,
-            mib(free),
-            shown.0,
-            shown.1,
+            "DISPLAY SIZE {}x{}: {}x{} was chosen on its own in place of the display's own \
+             {}x{}, as this PC has {ram} and its built-in graphics draw macOS, but the display \
+             could not be set to it. Add `--display-size WIDTHxHEIGHT` {WHERE} for another \
+             size, or `--display-size native` to stop the choice",
+            shown.0, shown.1, size.0, size.1, native.0, native.1,
         ),
-        Choice::Kept(Kept::Setting) => kept(format!(
-            "`--display-size native` keeps it, and no smaller size is chosen for the PC's RAM \
-             ({}M free)",
-            mib(free)
-        )),
+        Choice::Kept(Kept::Setting) => kept(String::from("`--display-size native` keeps it")),
         Choice::Kept(Kept::Memory) => kept(format!(
-            "{}M of RAM free, at least the {}M under which a smaller size is chosen for an \
-             integrated GPU",
-            mib(free),
-            mib(LOW_MEMORY_FREE)
+            "this PC has {ram}, and one is chosen only with 8 GB or less (under {}M free)",
+            LOW_MEMORY_FREE >> 20
         )),
         Choice::Kept(Kept::Discrete) => kept(format!(
-            "{}M of RAM free, but the GPU that draws has memory of its own, so macOS's buffers \
-             do not take the PC's RAM",
-            mib(free)
+            "this PC has {ram}, but the GPU that draws has memory of its own, so macOS's \
+             buffers do not take the PC's RAM"
         )),
         Choice::Kept(Kept::Unknown) => kept(String::from(
-            "no connected output listed a mode to choose a smaller size from",
+            "no connected display listed a mode to choose one from",
         )),
         Choice::Kept(Kept::Small(native)) => kept(format!(
-            "{}M of RAM free with an integrated GPU, but the {}x{} panel has at most 1440x900's \
-             pixels already, or no smaller size of its shape at least {}x{} saves a quarter of \
-             them. `--display-size WIDTHxHEIGHT` {WHERE} lowers it",
-            mib(free),
-            native.0,
-            native.1,
-            LEAST.0,
-            LEAST.1,
+            "this PC has {ram} and built-in graphics draw macOS, but the {}x{} display is small \
+             already. Add `--display-size WIDTHxHEIGHT` {WHERE} to lower it",
+            native.0, native.1,
+        )),
+        Choice::Kept(Kept::Unshown(native)) => kept(format!(
+            "this PC has {ram} and built-in graphics draw macOS, which may run out of memory \
+             at {}x{}, but no smaller size shows on every connected display. Start with one \
+             display connected, or add `--display-size WIDTHxHEIGHT` {WHERE}",
+            native.0, native.1,
         )),
     })
 }
@@ -244,16 +347,49 @@ pub fn describe(choice: Choice, free: u64, shown: (u32, u32)) -> Option<String> 
 mod tests {
     use super::*;
 
+    const GIB: u64 = 1 << 30;
     const MIB: u64 = 1 << 20;
     /// florentinity_'s 8 GB Lenovo V15 G5 (`HOST MEMORY free=7136M`).
-    const EIGHT_GB: u64 = 7136 * MIB;
+    const EIGHT_GB: Ram = Ram {
+        free: 7136 * MIB,
+        installed: Some(8 * GIB),
+    };
     /// A 16 GB PC's 14.5 GiB free.
-    const SIXTEEN_GB: u64 = 14848 * MIB;
+    const SIXTEEN_GB: Ram = Ram {
+        free: 14848 * MIB,
+        installed: Some(16 * GIB),
+    };
 
-    fn same_shape(a: (u32, u32), b: (u32, u32)) -> bool {
-        let across = u64::from(a.0) * u64::from(b.1);
-        let down = u64::from(a.1) * u64::from(b.0);
-        across.abs_diff(down) * 100 <= down
+    /// A laptop's panel: its own mode alone, and a scaler (i915, xe).
+    fn panel(width: u32, height: u32) -> Screen {
+        Screen {
+            native: (width, height),
+            sizes: alloc::vec![(width, height)],
+            scales: true,
+            follows: false,
+        }
+    }
+
+    /// A monitor on an Intel GPU's HDMI or DisplayPort: the sizes it lists,
+    /// its own first, and no scaler.
+    fn monitor(sizes: &[(u32, u32)]) -> Screen {
+        Screen {
+            native: sizes[0],
+            sizes: sizes.to_vec(),
+            scales: false,
+            follows: false,
+        }
+    }
+
+    /// The automatic choice for `ram` and `screens`, built-in graphics
+    /// drawing.
+    fn auto(ram: Ram, screens: &[Screen]) -> Choice {
+        choose(Setting::Auto, ram, true, || screens.to_vec())
+    }
+
+    /// For a choice the displays have no part in.
+    fn unread() -> Vec<Screen> {
+        panic!("the displays were read")
     }
 
     #[test]
@@ -276,7 +412,12 @@ mod tests {
             ((1440, 900), None),
             ((1280, 800), None),
             ((1024, 768), None),
+            ((800, 600), None),
+            ((1024, 600), None),
             ((0, 0), None),
+            ((1920, 0), None),
+            // Too narrow to save anything at LEAST across.
+            ((1080, 1920), None),
         ] {
             assert_eq!(smaller(native), lowered, "{native:?}");
         }
@@ -287,34 +428,23 @@ mod tests {
         let mut checked = 0;
         for width in (800..=5120).step_by(16) {
             for height in (600..=2880).step_by(8) {
-                let Some(size) = smaller((width, height)) else {
+                let native = (width, height);
+                let Some(size) = smaller(native) else {
                     continue;
                 };
                 checked += 1;
-                assert!(
-                    same_shape(size, (width, height)),
-                    "{width}x{height} {size:?}"
-                );
+                assert!(same_shape(size, native), "{native:?} {size:?}");
                 assert!(
                     size.0 >= LEAST.0 && size.1 >= LEAST.1,
-                    "{width}x{height} {size:?}"
+                    "{native:?} {size:?}"
                 );
-                assert!(
-                    size.0 < width && size.1 < height,
-                    "{width}x{height} {size:?}"
-                );
-                assert_eq!(
-                    (size.0 % 2, size.1 % 2),
-                    (0, 0),
-                    "{width}x{height} {size:?}"
-                );
-                let percent = pixels(size) * 100 / pixels((width, height));
-                assert!(percent <= MOST_PERCENT, "{width}x{height} {size:?}");
+                assert_eq!((size.0 % 2, size.1 % 2), (0, 0), "{native:?} {size:?}");
+                assert!(saves(size, native), "{native:?} {size:?}");
                 // Past the pixels only where LEAST makes it so (very wide
                 // or very tall shapes).
                 assert!(
                     pixels(size) <= MOST_PIXELS || size.0 <= LEAST.0 + 2 || size.1 <= LEAST.1 + 2,
-                    "{width}x{height} {size:?}"
+                    "{native:?} {size:?}"
                 );
             }
         }
@@ -323,57 +453,153 @@ mod tests {
 
     #[test]
     fn only_an_8_gb_pc_whose_integrated_gpu_draws_is_lowered() {
-        let panel = Some((1920, 1080));
+        let screens = [panel(1920, 1080)];
+        let lowered = Choice::Lowered {
+            native: (1920, 1080),
+            size: (1366, 768),
+        };
+        assert_eq!(auto(EIGHT_GB, &screens), lowered);
+        // exbms: 8 GB, but an Arc B580 draws. A laptop whose NVIDIA GPU
+        // draws and whose AMD APU shows is the same.
         assert_eq!(
-            choose(Setting::Auto, EIGHT_GB, true, panel),
-            Choice::Lowered {
-                native: (1920, 1080),
-                size: (1366, 768)
-            }
-        );
-        // The low-memory profile's own figure decides.
-        assert!(matches!(
-            choose(Setting::Auto, LOW_MEMORY_FREE - 1, true, panel),
-            Choice::Lowered { .. }
-        ));
-        assert_eq!(
-            choose(Setting::Auto, LOW_MEMORY_FREE, true, panel),
-            Choice::Kept(Kept::Memory)
-        );
-        assert_eq!(
-            choose(Setting::Auto, SIXTEEN_GB, true, Some((3120, 2080))),
-            Choice::Kept(Kept::Memory)
-        );
-        // exbms: 8 GB, but an Arc B580 draws.
-        assert_eq!(
-            choose(Setting::Auto, EIGHT_GB, false, panel),
+            choose(Setting::Auto, EIGHT_GB, false, unread),
             Choice::Kept(Kept::Discrete)
         );
         assert_eq!(
-            choose(Setting::Auto, EIGHT_GB, true, None),
-            Choice::Kept(Kept::Unknown)
+            choose(Setting::Auto, SIXTEEN_GB, true, unread),
+            Choice::Kept(Kept::Memory)
         );
+        // That NVIDIA GPU opened no Metal device and the APU draws.
+        assert_eq!(auto(EIGHT_GB, &screens), lowered);
+        assert_eq!(auto(EIGHT_GB, &[]), Choice::Kept(Kept::Unknown));
         assert_eq!(
-            choose(Setting::Auto, EIGHT_GB, true, Some((1366, 768))),
+            auto(EIGHT_GB, &[panel(1366, 768)]),
             Choice::Kept(Kept::Small((1366, 768)))
         );
     }
 
     #[test]
+    fn a_pc_sold_with_8_gb_counts_and_one_with_more_does_not() {
+        let ram = |free: u64, installed: Option<u64>| Ram {
+            free: free * MIB,
+            installed: installed.map(|mib| mib * MIB),
+        };
+        // The testers' 8 GB PCs, #160's among them, and ones whose firmware
+        // counts what it left of 8 GB, or its flash chip too, or nothing.
+        for (free, installed) in [
+            (6892, Some(8192)),
+            (7136, Some(8192)),
+            (7294, Some(8192)),
+            (7136, Some(7900)),
+            (7136, Some(8208)),
+            (7136, None),
+            (3500, Some(4096)),
+            // An APU's firmware gave its graphics 2 GB of the 8.
+            (5400, Some(8192)),
+        ] {
+            assert!(ram(free, installed).little(), "{free} {installed:?}");
+        }
+        for (free, installed) in [
+            (11000, Some(12288)),
+            (11000, None),
+            (14848, Some(16384)),
+            (14848, None),
+            // Little is free, but not because little is installed: an APU's
+            // firmware gave its graphics 4 GB of 12, or 8 GB of 16.
+            (7200, Some(12288)),
+            (7200, Some(16384)),
+            // More is free than the table admits to.
+            (14848, Some(8192)),
+        ] {
+            assert!(!ram(free, installed).little(), "{free} {installed:?}");
+        }
+        // The low-memory profile's own figure.
+        let unsaid = |free| Ram {
+            free,
+            installed: None,
+        };
+        assert!(unsaid(LOW_MEMORY_FREE - 1).little());
+        assert!(!unsaid(LOW_MEMORY_FREE).little());
+    }
+
+    #[test]
+    fn a_monitor_that_does_not_scale_takes_a_size_it_lists() {
+        let full = (1920, 1080);
+        let size = |sizes: &[(u32, u32)]| auto(EIGHT_GB, &[monitor(sizes)]).size();
+        // The size of its own accord, or the nearest of its shape.
+        assert_eq!(
+            size(&[full, (1600, 900), (1366, 768), (1360, 768)]),
+            Some((1366, 768))
+        );
+        assert_eq!(
+            size(&[full, (1600, 900), (1360, 768), (1280, 720)]),
+            Some((1360, 768))
+        );
+        // Past 1440x900's pixels, the smallest that still saves a quarter.
+        assert_eq!(
+            size(&[(3840, 2160), full, (1600, 900), (1280, 720)]),
+            Some((1600, 900))
+        );
+        // Another shape would be stretched, and 720 lines are too few.
+        assert_eq!(
+            auto(
+                EIGHT_GB,
+                &[monitor(&[full, (1280, 1024), (1024, 768), (1280, 720)])]
+            ),
+            Choice::Kept(Kept::Unshown(full))
+        );
+    }
+
+    #[test]
+    fn lowering_turns_no_connected_display_off() {
+        let full = (1920, 1080);
+        // An Intel laptop with a monitor that does not list the size: at
+        // the panel's own size both show, so it stays.
+        let plain = monitor(&[full, (1280, 720)]);
+        assert_eq!(
+            auto(EIGHT_GB, &[panel(1920, 1080), plain.clone()]),
+            Choice::Kept(Kept::Unshown(full))
+        );
+        // One that lists it gives it, and the panel would then stay dark.
+        let lists = monitor(&[full, (1366, 768)]);
+        assert_eq!(
+            auto(EIGHT_GB, &[panel(1920, 1080), lists.clone()]),
+            Choice::Kept(Kept::Unshown(full))
+        );
+        // An AMD GPU scales any picture on any output.
+        let amd = |screen: Screen| Screen {
+            scales: true,
+            follows: true,
+            ..screen
+        };
+        for other in [plain, lists] {
+            assert_eq!(
+                auto(EIGHT_GB, &[amd(panel(1920, 1080)), amd(other)]).size(),
+                Some((1366, 768))
+            );
+        }
+        // But never down: a small second monitor would go dark.
+        assert_eq!(
+            auto(
+                EIGHT_GB,
+                &[amd(panel(1920, 1080)), amd(monitor(&[(1280, 720)]))]
+            ),
+            Choice::Kept(Kept::Unshown(full))
+        );
+    }
+
+    #[test]
     fn the_persons_display_size_always_wins() {
-        for (free, integrated) in [(EIGHT_GB, true), (EIGHT_GB, false), (SIXTEEN_GB, true)] {
-            let panel = Some((1920, 1080));
-            assert_eq!(
-                choose(Setting::Size((1600, 900)), free, integrated, panel),
-                Choice::Asked((1600, 900))
-            );
+        for (ram, integrated) in [(EIGHT_GB, true), (EIGHT_GB, false), (SIXTEEN_GB, true)] {
             // Even a size larger than the automatic one.
+            for size in [(1600, 900), (1920, 1080), (800, 600)] {
+                assert_eq!(
+                    choose(Setting::Size(size), ram, integrated, unread),
+                    Choice::Asked(size)
+                );
+            }
             assert_eq!(
-                choose(Setting::Size((1920, 1080)), free, integrated, panel),
-                Choice::Asked((1920, 1080))
-            );
-            assert_eq!(
-                choose(Setting::Native, free, integrated, panel),
+                choose(Setting::Native, ram, integrated, unread),
                 Choice::Kept(Kept::Setting)
             );
         }
@@ -391,37 +617,36 @@ mod tests {
 
     #[test]
     fn the_line_says_what_was_chosen_why_and_how_to_change_it() {
-        let lowered = choose(Setting::Auto, EIGHT_GB, true, Some((1920, 1080)));
+        let full = (1920, 1080);
+        let lowered = auto(EIGHT_GB, &[panel(1920, 1080)]);
         let line = describe(lowered, EIGHT_GB, (1366, 768)).unwrap();
-        assert!(line.starts_with("DISPLAY SIZE 1366x768 in place of the panel's 1920x1080"));
-        assert!(line.contains("7136M of RAM free, under the 10240M"));
-        assert!(line.contains("integrated GPU"));
-        assert!(line.contains("50% of the native size's"));
-        assert!(line.contains("`--display-size native`"));
+        assert!(line.starts_with("DISPLAY SIZE 1366x768 in place of the display's own 1920x1080"));
+        assert!(line.contains("8192M of RAM, 7136M of it free"));
+        assert!(line.contains("built-in graphics"));
+        assert!(line.contains("50% of what"));
+        assert!(line.contains("Add `--display-size native` to the line"));
         assert!(line.contains("choices.cfg"));
 
-        // The panel could not run it.
-        let line = describe(lowered, EIGHT_GB, (1920, 1080)).unwrap();
-        assert!(
-            line.contains("no output lists that size or can scale to it, so it runs 1920x1080")
-        );
+        // The display could not be set to it.
+        let line = describe(lowered, EIGHT_GB, full).unwrap();
+        assert!(line.starts_with("DISPLAY SIZE 1920x1080: 1366x768 was chosen on its own"));
+        assert!(line.contains("could not be set to it"));
 
-        let line = describe(Choice::Kept(Kept::Setting), EIGHT_GB, (1920, 1080)).unwrap();
-        assert!(line.starts_with(
-            "DISPLAY SIZE 1920x1080, no smaller size chosen: `--display-size native`"
-        ));
-        let line = describe(Choice::Kept(Kept::Memory), SIXTEEN_GB, (3120, 2080)).unwrap();
-        assert!(line.contains("14848M of RAM free, at least the 10240M"));
-        let line = describe(Choice::Kept(Kept::Discrete), EIGHT_GB, (1920, 1080)).unwrap();
-        assert!(line.contains("memory of its own"));
-        let line = describe(
-            Choice::Kept(Kept::Small((1366, 768))),
-            EIGHT_GB,
-            (1366, 768),
-        )
-        .unwrap();
-        assert!(line.contains("1366x768 panel has at most 1440x900's pixels"));
-        assert!(describe(Choice::Kept(Kept::Unknown), EIGHT_GB, (1024, 768)).is_some());
+        for (kept, ram, words) in [
+            (Kept::Setting, EIGHT_GB, "`--display-size native` keeps it"),
+            (Kept::Memory, SIXTEEN_GB, "16384M of RAM, 14848M of it free"),
+            (Kept::Discrete, EIGHT_GB, "memory of its own"),
+            (Kept::Unknown, EIGHT_GB, "no connected display"),
+            (Kept::Small(full), EIGHT_GB, "small already"),
+            (Kept::Unshown(full), EIGHT_GB, "every connected display"),
+        ] {
+            let line = describe(Choice::Kept(kept), ram, full).unwrap();
+            assert!(
+                line.starts_with("DISPLAY SIZE 1920x1080, no smaller size chosen: "),
+                "{line}"
+            );
+            assert!(line.contains(words), "{line}");
+        }
         assert_eq!(
             describe(Choice::Asked((800, 600)), EIGHT_GB, (800, 600)),
             None
