@@ -384,9 +384,9 @@ impl<I: BarIo, Q: QueueIo, C: 'static> Controller<I, Q, C> {
         s.control.stop_dma(true).await.map_err(Error::Control)?;
         s.control.mask_interrupts().map_err(Error::Control)?;
         s.cleared_rings = s.control.clear_unused_queues().map_err(Error::Control)?;
-        s.control
-            .disable_global_translation()
-            .map_err(Error::Control)?;
+        // No MAC register (MT_MDP_DCR0 among them) before the firmware runs:
+        // its domain may still be asleep. `initialize_mac` programs them after
+        // the download, where mt7921_mac_init and mt7925_mac_init do.
         // Source order and complete layout; each returned mapping/queue
         // is held before any subsequent fallible allocation/publication.
         s.data_tx = Some(

@@ -759,11 +759,23 @@ fn a_register_that_keeps_a_value_the_write_did_not_set_is_a_fault() {
     ));
 }
 
-/// MiniSkoot32's RZ616 read 0xdead0003 at MT_MDP_DCR0 once its firmware
-/// ran: the chip's bus pattern for a domain that is asleep, not a value
-/// the register kept. The error names it so, with the ownership and
-/// firmware state read just after; any other wrong value stays a readback
-/// fault.
+/// A block that is still asleep before the firmware runs answers the bus's
+/// 0xdead.... pattern; Linux writes the mode and never reads it back.
+#[test]
+fn a_mode_register_still_asleep_before_the_firmware_is_no_fault() {
+    let mut m = Model {
+        ignore_write: Some(0x9f23c),
+        ..Model::default()
+    };
+    m.registers.insert(0x9f23c, 0xdead0003);
+    let mut c = setup(Chip::Mt7922, m);
+    assert_eq!(block_on(c.prepare_firmware(false)), Ok(()));
+}
+
+/// 0xdead0003 at MT_MDP_DCR0, as MiniSkoot32's RZ616 read it, is the chip's
+/// bus pattern for a domain that is asleep, not a value the register kept.
+/// The error names it so, with the ownership and firmware state read just
+/// after; any other wrong value stays a readback fault.
 #[test]
 fn a_mac_register_that_reads_the_asleep_pattern_names_the_chip_state() {
     let run = |value| {
@@ -775,7 +787,8 @@ fn a_mac_register_that_reads_the_asleep_pattern_names_the_chip_state() {
         m.registers.insert(0xe00f0, 3);
         let mut c = setup(Chip::Mt7922, m);
         block_on(c.driver_own(false)).unwrap();
-        c.disable_global_translation()
+        // SAFETY: the model has no peer, key or ring.
+        block_on(unsafe { c.initialize_mac_raw() }).map(|_| ())
     };
     assert_eq!(
         run(0xdead0003),

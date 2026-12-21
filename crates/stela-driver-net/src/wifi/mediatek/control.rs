@@ -91,8 +91,9 @@ pub enum Error {
     /// expected: what MT_CONN_ON_LPCTL (bit 2 set: the firmware, not the
     /// driver, owns the chip) and MT_CONN_ON_MISC (3: the firmware runs)
     /// read just after. MiniSkoot32's RZ616 read 0xdead0003 at
-    /// MT_MDP_DCR0 after its firmware download, the one boot it gave the
-    /// driver ownership (2026-12-17, after a power-off).
+    /// MT_MDP_DCR0 on the one boot it gave the driver ownership
+    /// (2026-12-17, after a power-off): the install then touched that
+    /// register before any firmware ran, which Linux never does.
     Asleep {
         address: u32,
         actual: u32,
