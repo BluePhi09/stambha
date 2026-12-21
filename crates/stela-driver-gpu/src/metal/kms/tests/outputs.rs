@@ -520,3 +520,18 @@ fn the_identity_is_the_edid_of_the_output_that_gives_the_picture() {
     long.edids = [Some(vec![0; EDID_BYTES as usize + 1]), None];
     assert_eq!(Display::take(&mut long, (4, 2)).unwrap().edid(), None);
 }
+
+/// The size a smaller picture is scaled from (`display_choice` lowers a
+/// panel's size from it): the native mode of the output the firmware lit,
+/// else of the first connected one with a mode.
+#[test]
+fn the_native_size_is_the_lit_outputs_else_the_first_connected_ones() {
+    let mut card = two_monitors();
+    assert_eq!(native_size(&mut &mut card), Ok(Some((8, 4))));
+    card.lit = 51;
+    assert_eq!(native_size(&mut &mut card), Ok(Some((6, 4))));
+    card.lit = 0;
+    card.first_connected = false;
+    assert_eq!(native_size(&mut &mut card), Ok(Some((6, 4))));
+    assert_eq!(native_size(&mut &mut Card::new(Vec::new())), Ok(None));
+}

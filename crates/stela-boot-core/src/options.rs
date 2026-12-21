@@ -62,8 +62,12 @@ pub const TIMER_DELAY: &str = "--timer-delay-us";
 pub const TIMER_DELAY_MICROS: core::ops::RangeInclusive<u64> = 100..=100_000;
 /// The size a GPU's display is taken in (`--display-size WIDTHxHEIGHT`), in
 /// place of the monitor's preferred mode: for a capture device that cannot
-/// take the mode its EDID prefers.
+/// take the mode its EDID prefers, or a panel drawn smaller to save memory.
+/// `--display-size native` keeps the monitor's own mode where a smaller one
+/// would be chosen on its own ([`crate::display_choice`]).
 pub const DISPLAY_SIZE: &str = "--display-size";
+/// [`DISPLAY_SIZE`]'s value that keeps the monitor's own mode.
+pub const DISPLAY_SIZE_NATIVE: &str = "native";
 pub const MAINTENANCE_WRITE: &str = "--maintenance-write";
 /// The stick holds an undo journal for a macOS update in place
 /// (`stela_runtime::pc::undo_journal`), which a boot settles first.
@@ -913,6 +917,9 @@ pub struct System {
     pub timer_delay: Option<u64>,
     /// The size a GPU's display is taken in ([`DISPLAY_SIZE`]).
     pub display_size: Option<(u32, u32)>,
+    /// `--display-size native`: the monitor's own mode, never a smaller one
+    /// chosen for the PC's RAM ([`crate::display_choice`]).
+    pub display_native: bool,
     /// Check owned AP startup/host resources, then stop before guest entry.
     pub native_bootstrap_check: bool,
     /// Bounded checked-memory kernel execution on the selected cores.
@@ -1161,6 +1168,7 @@ impl Default for System {
             no_ibpb: false,
             timer_delay: None,
             display_size: None,
+            display_native: false,
             native_bootstrap_check: false,
             native_shared_check: false,
             native_artifacts: false,
@@ -1485,6 +1493,12 @@ impl System {
     /// the line; `--host-cursor off` gives the guest's own pointer back.
     pub fn host_cursor(&self) -> bool {
         self.host_cursor.unwrap_or(true)
+    }
+
+    /// What `--display-size` says of the display's size: a size, `native`,
+    /// else auto ([`crate::display_choice::choose`]).
+    pub fn display_setting(&self) -> crate::display_choice::Setting {
+        crate::display_choice::Setting::of(self.display_size, self.display_native)
     }
 
     /// Whether i915 may start an Intel GPU's GuC: `--i915-guc`, else auto.
@@ -1869,8 +1883,11 @@ impl fmt::Display for System {
         line.value(TIMER_DELAY, self.timer_delay)?;
         line.value(
             DISPLAY_SIZE,
-            self.display_size
-                .map(|(width, height)| alloc::format!("{width}x{height}")),
+            match (self.display_size, self.display_native) {
+                (Some((width, height)), _) => Some(alloc::format!("{width}x{height}")),
+                (None, true) => Some(alloc::string::String::from(DISPLAY_SIZE_NATIVE)),
+                (None, false) => None,
+            },
         )?;
         line.flag("--native-rounds", self.native_rounds)?;
         line.flag("--native-artifacts", self.native_artifacts)?;

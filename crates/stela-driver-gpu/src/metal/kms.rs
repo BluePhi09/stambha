@@ -766,6 +766,25 @@ pub fn survey<D: Drm>(drm: &mut D) -> Result<Vec<Seen>, Error> {
         .collect()
 }
 
+/// The size of the native mode ([`native`]) of the connected output a take
+/// sets first: the one the firmware lit, else the first in DRM's order with
+/// a mode. A smaller [`Wanted::Size`] is scaled from this mode. `None`
+/// where no connected output lists a mode.
+pub fn native_size<D: Drm>(drm: &mut D) -> Result<Option<(u32, u32)>, Error> {
+    let (_, connectors) = resources(drm)?;
+    let mut first: Option<(bool, (u32, u32))> = None;
+    for id in connectors {
+        let found = output(drm, id)?;
+        let Some(mode) = native(&found.modes).filter(|_| found.connected) else {
+            continue;
+        };
+        if first.is_none_or(|(lit, _)| found.lit && !lit) {
+            first = Some((found.lit, size_of_mode(&mode)));
+        }
+    }
+    Ok(first.map(|(_, size)| size))
+}
+
 /// Whether connector `id` has a display as the driver last detected it.
 /// Linux probes a connector only for a request that lists no modes
 /// (`drm_mode_getconnector`), so this one has room for one mode, which

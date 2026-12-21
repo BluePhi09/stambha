@@ -29,6 +29,7 @@ use alloc::{boxed::Box, format, string::String, vec::Vec};
 use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use core::{cell::UnsafeCell, ffi::c_int, ffi::c_void, ptr::NonNull};
+use stela_boot_core::display_choice;
 use stela_contracts::refuse;
 use stela_drivers::gpu::metal::kms::{self, Display, Drm, Error as DisplayError, Watched};
 use stela_soc::machine::{MonitorId, Scanout, ScanoutFormat, ScanoutMode};
@@ -793,21 +794,21 @@ fn large_panel(name: &str, shown: (u32, u32), share: u64) -> Option<String> {
 /// or likely to exist, so it is awaited within [`RETURN_SECONDS`], once.
 /// What stops one GPU is reported with what its connectors detected, and
 /// its node is kept for the scanout's looks.
-pub(in crate::engine) fn take(
-    wanted: (usize, usize),
-    firmware: Shown<'_>,
-    size: Option<(u32, u32)>,
-) {
+pub(in crate::engine) fn take(wanted: (usize, usize), firmware: Shown<'_>, size: super::Sizing) {
     take_from(0, wanted, firmware, size);
 }
 
 /// [`take`] over the bound GPUs from index `first` on, the GPUs a fallback
 /// started, where no display was taken before.
+///
+/// The size is `--display-size`'s where it names one; else, on a PC with
+/// little RAM whose GPU that draws is integrated, a smaller size of the
+/// panel's shape (`display_choice::choose`), which its scaler fills.
 pub(in crate::engine) fn take_from(
     first: usize,
     wanted: (usize, usize),
     firmware: Shown<'_>,
-    size: Option<(u32, u32)>,
+    sizing: super::Sizing,
 ) {
     let Some(gpu) = super::installed() else {
         return;
@@ -835,6 +836,12 @@ pub(in crate::engine) fn take_from(
             true => RETURN_SECONDS.saturating_mul(gpu.tsc_hz),
             false => 0,
         };
+        // Whether the GPU that draws this display's frames is integrated,
+        // so macOS's buffers take the PC's RAM.
+        let integrated = super::gate::metal_choice(bound, Some(index))
+            .serve
+            .first()
+            .is_some_and(|&drawing| super::gate::integrated(drawing, &bound[drawing]));
         let pause = || {
             let step = host::rdtsc();
             while host::rdtsc().wrapping_sub(step) < gpu.tsc_hz / 1000 * RETURN_STEP_MILLIS {
@@ -843,7 +850,7 @@ pub(in crate::engine) fn take_from(
         };
         // `absent`: an output the firmware lit still detected no display
         // when the wait for it ended.
-        let (result, absent) = loop {
+        let (result, absent, choice) = loop {
             let patient = host::rdtsc().wrapping_sub(began) < patience;
             // The monitor the firmware showed on gives the picture its
             // size, its rates and its name: while it is not detected again
@@ -853,16 +860,26 @@ pub(in crate::engine) fn take_from(
                 pause();
                 continue;
             }
+            // The panel's own size, from which a smaller one is chosen, is
+            // read only where the setting and the PC's RAM ask for one.
+            let choose =
+                |native| display_choice::choose(sizing.setting, sizing.free, integrated, native);
+            let choice = match choose(None) {
+                display_choice::Choice::Kept(display_choice::Kept::Unknown) => {
+                    choose(kms::native_size(&mut Node(fd)).ok().flatten())
+                }
+                choice => choice,
+            };
             match Display::take_fitting(
                 Node(fd),
-                match size {
+                match choice.size() {
                     Some(size) => kms::Wanted::Size(size),
                     None => kms::Wanted::Native(wanted),
                 },
                 &stela_soc::dcp::modes::advertisable,
             ) {
                 Err(DisplayError::NoOutput) if patient => pause(),
-                result => break (result, absent),
+                result => break (result, absent, choice),
             }
         };
         let waited_ms = host::rdtsc().wrapping_sub(began) / (gpu.tsc_hz / 1000).max(1);
@@ -890,19 +907,26 @@ pub(in crate::engine) fn take_from(
                         display.refresh_millihertz()
                     ),
                 );
-                match size {
-                    Some(asked) => output::arguments(format_args!(
+                match choice {
+                    display_choice::Choice::Asked(asked) => output::arguments(format_args!(
                         "GPU {name}: {}\n",
                         asked_size(asked, (width, height), display.scaled_first())
                     )),
-                    None => {
+                    _ => {
+                        if let Some(line) =
+                            display_choice::describe(choice, sizing.free, (width, height))
+                        {
+                            output::arguments(format_args!("GPU {name}: {line}\n"));
+                        }
                         let share = crate::native_memory::gpu_share();
-                        if let Some(hint) = large_panel(name, (width, height), share) {
+                        if let display_choice::Choice::Kept(_) = choice
+                            && let Some(hint) = large_panel(name, (width, height), share)
+                        {
                             output::arguments(format_args!("{hint}\n"));
                         }
                     }
                 }
-                if size.is_none() && !display.preferred_listed() {
+                if choice.size().is_none() && !display.preferred_listed() {
                     output::arguments(format_args!(
                         "GPU {name}: the output lists no preferred mode (its EDID marks none, or \
                          Linux left out the monitor's own mode as past the link's clock), so it \

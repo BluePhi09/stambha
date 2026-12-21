@@ -46,6 +46,10 @@ pub(super) struct EngineMemory {
     /// The bytes of Linux's page arenas kept as arenas once made
     /// (`host_memory::arena_keep`).
     pub arena_keep: u64,
+    /// The host's free RAM the plan split (`HOST MEMORY free=`), which
+    /// says whether the PC is on the low-memory profile
+    /// (`host_memory::low_memory`).
+    pub free: u64,
     pub native_resources: NativeResources,
     pub native_task_allocations: crate::native_smp::resources::TaskAllocations,
     pub stack: Region,
@@ -308,6 +312,7 @@ pub(super) fn reserve(
         pages,
         pages_held: held.is_some(),
         arena_keep,
+        free,
         native_resources,
         native_task_allocations,
         stack,

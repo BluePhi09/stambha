@@ -4025,7 +4025,10 @@ fn start_devices(
                 gpu::serve(
                     handoff.screen.map(|screen| screen.resolution()),
                     firmware.as_deref(),
-                    options.display_size,
+                    gpu::Sizing {
+                        setting: options.display_setting(),
+                        free: handoff.host_free,
+                    },
                     &mut fallback,
                 );
                 gpu::panel_brightness(host_acpi);

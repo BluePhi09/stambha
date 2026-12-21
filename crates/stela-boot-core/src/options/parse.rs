@@ -245,13 +245,20 @@ impl ParseState<'_> {
             }
             DISPLAY_SIZE => {
                 let size = value().ok_or(Error::DisplaySize)?;
-                let (width, height) = size.split_once('x').ok_or(Error::DisplaySize)?;
-                let width = width.parse::<u32>().map_err(|_| Error::DisplaySize)?;
-                let height = height.parse::<u32>().map_err(|_| Error::DisplaySize)?;
-                if width == 0 || height == 0 {
-                    return Err(Error::DisplaySize);
-                }
-                options.display_size = Some((width, height));
+                // The last `--display-size` wins, `native` or a size.
+                options.display_size = match size == DISPLAY_SIZE_NATIVE {
+                    true => None,
+                    false => {
+                        let (width, height) = size.split_once('x').ok_or(Error::DisplaySize)?;
+                        let width = width.parse::<u32>().map_err(|_| Error::DisplaySize)?;
+                        let height = height.parse::<u32>().map_err(|_| Error::DisplaySize)?;
+                        if width == 0 || height == 0 {
+                            return Err(Error::DisplaySize);
+                        }
+                        Some((width, height))
+                    }
+                };
+                options.display_native = options.display_size.is_none();
             }
             "--restore-study" => options.restore = true,
             "--restore-source" => {

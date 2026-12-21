@@ -3691,8 +3691,20 @@ pub(super) fn kexts() -> Vec<stela_loader::aux_kc::Kext<'static>> {
     Vec::new()
 }
 
+/// What sizes the display a GPU takes: `--display-size`'s setting, and the
+/// host's free RAM the memory plan split, with which a PC on the low-memory
+/// profile whose integrated GPU draws takes a smaller size of its panel
+/// ([`stela_boot_core::display_choice::choose`]).
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(not(feature = "nvk"), allow(dead_code))]
+pub(super) struct Sizing {
+    pub(super) setting: stela_boot_core::display_choice::Setting,
+    pub(super) free: u64,
+}
+
 /// Takes the display for the GPUs [`open`] bound, in the monitor's own mode
-/// or else the firmware's `screen` size, and opens their Metal services. `firmware` names the PCI
+/// or else the firmware's `screen` size, or the size `size` gives
+/// ([`Sizing`]), and opens their Metal services. `firmware` names the PCI
 /// function that showed the firmware's picture, `None` when there was a
 /// picture whose function is unknown.
 ///
@@ -3701,7 +3713,7 @@ pub(super) fn kexts() -> Vec<stela_loader::aux_kc::Kext<'static>> {
 pub(super) fn serve(
     #[cfg_attr(not(feature = "nvk"), allow(unused_variables))] screen: Option<(usize, usize)>,
     #[cfg_attr(not(feature = "nvk"), allow(unused_variables))] firmware: Option<&str>,
-    #[cfg_attr(not(feature = "nvk"), allow(unused_variables))] size: Option<(u32, u32)>,
+    #[cfg_attr(not(feature = "nvk"), allow(unused_variables))] size: Sizing,
     #[cfg_attr(not(feature = "nvk"), allow(unused_variables))] fallback: &mut Fallback,
 ) {
     #[cfg(feature = "nvk")]
