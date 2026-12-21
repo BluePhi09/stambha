@@ -1434,12 +1434,13 @@ fn sizes_of_plan(free: u64, plan: GpuPlan) -> Sizes {
     sizes(free, 8, 8, plan).unwrap()
 }
 
-/// What the room costs the guest, by host: nothing on 16 and 32 GiB PCs,
-/// whose heaps hold it already; on the small hosts the heap's spare past its
+/// What the room costs the guest, by host: nothing on a 16 GiB PC, whose
+/// heap holds it already; a 32 GiB PC has the RAM for a whole desktop's
+/// ([`FALLBACK_DESKTOP`]) and gives it; on the small hosts the heap's spare past its
 /// own need is brought to 768M, as far as the guest's floor allows. A plan
 /// without such a GPU (a release, NVK alone) is unchanged.
 #[test]
-fn the_room_for_an_integrated_gpu_costs_only_small_hosts_guest_ram() {
+fn the_room_for_an_integrated_gpu_costs_the_guest_ram_only_where_there_is_plenty() {
     let cost = |memory, free: u64| {
         let plan = GpuPlan {
             memory,
@@ -1485,9 +1486,56 @@ fn the_room_for_an_integrated_gpu_costs_only_small_hosts_guest_ram() {
             [[0, 0, 1370], [0, 0, 1402]],
             [[348, 0, 780], [92, 0, 780]],
             [[0, 0, 1944], [0, 0, 2184]],
-            [[0, 0, 2456], [0, 0, 2712]],
+            [[2784, 2752, 4096], [2528, 2498, 4096]],
         ]
     );
+}
+
+/// OmAjitJadhav's 32 GB laptop (#149, `HOST MEMORY free=31008M`): the RTX
+/// 5080 the plan gave the Metal device was refused, and the Intel GPU drew
+/// in 2712 MiB of a 5136 MiB heap that ran out. The region now holds a
+/// desktop's pages beside what the engine keeps at its window, the guest
+/// 20 GiB.
+#[test]
+fn a_pc_with_plenty_of_ram_keeps_a_whole_desktop_for_the_integrated_gpu_that_may_draw() {
+    let plan = GpuPlan {
+        memory: GpuMemory::Display,
+        aperture: 2 * MIB,
+        bounded: false,
+        fallback: true,
+        carve_out: 0,
+    };
+    let sizes = sizes(31008 * MIB, 8, 8, plan).unwrap();
+    let region = sizes.heap + sizes.gpu + sizes.fallback;
+    assert_eq!(page_bound(&sizes, plan.memory), FALLBACK_DESKTOP);
+    assert_eq!(
+        region - FALLBACK_DESKTOP,
+        engine_keeps(sizes.code.window),
+        "{}",
+        region / MIB
+    );
+    assert_eq!([sizes.fallback, sizes.guest].map(|b| b / MIB), [2528, 20668]);
+    let line = plan.describe(&sizes);
+    assert!(
+        line.contains("the heap takes 2528M more, as this PC has the RAM to hold a whole desktop (4096M)"),
+        "{line}"
+    );
+    // Its pack's room moves the window and its block records alike.
+    let roomy = sizes_with_room(31008 * MIB, 8, 8, 640 * MIB, plan).unwrap();
+    assert_eq!(page_bound(&roomy, plan.memory), FALLBACK_DESKTOP);
+    // A larger PC's pages never have less than without the room.
+    for installed in [32, 48, 64, 96, 128] {
+        for memory in [GpuMemory::Own, GpuMemory::Display] {
+            let with = GpuPlan { memory, ..plan };
+            let without = GpuPlan {
+                fallback: false,
+                ..with
+            };
+            let bound = |plan| page_bound(&sizes_of_plan(free(installed), plan), memory);
+            assert!(bound(with) >= bound(without), "{installed} GiB, {memory:?}");
+            assert!(bound(with) >= FALLBACK_DESKTOP, "{installed} GiB, {memory:?}");
+        }
+    }
 }
 
 /// A plan without an integrated GPU that may draw instead, as a release
@@ -1871,10 +1919,11 @@ fn low_ram_pcs_split_as_expected() {
                 [7790, 1096, 2504, 4240]
             ],
             // 32 GB: the guest 1.27 GiB past the 17240 MiB it had; beside an
-            // NVIDIA card 0.9 GiB more (22178 MiB before at this free RAM).
+            // NVIDIA card a whole desktop's room for the integrated GPU
+            // ([`FALLBACK_DESKTOP`]), 2498 MiB of the guest's.
             [
                 [18538, 4832, 6144, 4880],
-                [23060, 256, 0, 4880],
+                [20562, 256, 0, 4880],
                 [20056, 3296, 4608, 4880]
             ],
         ]
