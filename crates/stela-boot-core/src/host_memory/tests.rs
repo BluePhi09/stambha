@@ -2135,9 +2135,11 @@ fn eight_gb_testers_take_the_low_memory_profile() {
 /// before: a 16 GB Meteor Lake laptop (`free=14584M`, 16 PEs) and 12 and 16
 /// GiB hosts are not on it.
 #[test]
-fn only_hosts_under_ten_gib_free_take_the_low_memory_profile() {
+fn only_hosts_under_nine_gib_free_take_the_low_memory_profile() {
     assert!(low_memory(LOW_MEMORY_FREE - 1));
     assert!(!low_memory(LOW_MEMORY_FREE));
+    // A 12 GB PC's free RAM, whole and without its pack's sixteenth.
+    assert!(!low_memory(10_842 * MIB) && !low_memory(10_842 * MIB / 16 * 15));
     for free in [free(12), 14584 * MIB, free(16), free(32)] {
         assert!(!low_memory(free));
         for memory in [GpuMemory::Own, GpuMemory::Shared] {
@@ -2166,7 +2168,7 @@ fn the_profile_line_says_which_profile_and_why() {
     let sized = sizes(7408 * MIB, 6, 6, arc).unwrap();
     assert_eq!(
         describe_profile(7408 * MIB, &sized, arc),
-        "low memory: 7408M free, under 10240M; the heap is 3396M: it grows toward its 4192M \
+        "low memory: 7408M free, under 9216M; the heap is 3396M: it grows toward its 4192M \
          target from the guest down to the guest's 3072M floor (above low memory, only down to \
          6144M), and a pack's spare room goes to the heap, as Intel's shader compiler and LLVM \
          ran 8 GB PCs' heaps out; the guest has 3072M"
@@ -2175,7 +2177,7 @@ fn the_profile_line_says_which_profile_and_why() {
     let sized = sizes(7136 * MIB, 8, 8, uhd).unwrap();
     assert_eq!(
         describe_profile(7136 * MIB, &sized, uhd),
-        "low memory: 7136M free, under 10240M; the integrated GPU's room is 1456M: the guest \
+        "low memory: 7136M free, under 9216M; the integrated GPU's room is 1456M: the guest \
          goes down to 2816M wherever that gives the GPU more and its room is under the 2560M a \
          desktop needs (above low memory, only under 1024M), and a pack's spare room goes to \
          the GPU, as WindowServer died on 8 GB PCs with the GPU's memory full; the guest has \
@@ -2184,7 +2186,7 @@ fn the_profile_line_says_which_profile_and_why() {
     let sized = sizes(14584 * MIB, 16, 16, uhd).unwrap();
     assert_eq!(
         describe_profile(14584 * MIB, &sized, uhd),
-        "normal: 14584M free, at least the 10240M under which a PC (8 GB installed) is planned \
+        "normal: 14584M free, at least the 9216M under which a PC (8 GB installed) is planned \
          for low memory"
     );
 }

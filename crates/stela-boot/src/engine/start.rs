@@ -281,6 +281,18 @@ fn start(handoff: u64) -> Started {
         handoff.tsc_source,
         handoff.tsc_tolerance_ppm,
     );
+    crate::firmware::adopt_pm_timer_port(handoff.pm_timer_port);
+    let previous = handoff
+        .previous_boot
+        .bytes
+        .min(stela_boot_core::running_record::TAIL_BYTES as u64) as usize;
+    // SAFETY: as for the loader's lines above.
+    crate::stop_record::adopt_previous_boot(unsafe {
+        core::slice::from_raw_parts(
+            layout::physical(handoff.previous_boot.physical) as *const u8,
+            previous,
+        )
+    });
     // The screen first: a freeze or a stop between the loader's last step
     // and the engine's screen showed only that step, finished, with nothing
     // named (a Latitude E5470 on 0.6.5). From here each part names itself,

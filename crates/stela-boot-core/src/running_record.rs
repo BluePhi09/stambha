@@ -200,6 +200,15 @@ fn boot_marker(text: &str, boot: u64) -> Option<usize> {
         .max()
 }
 
+/// The end of `text` that fits `most` bytes, cut between characters.
+pub fn newest_that_fits(text: &str, most: usize) -> &str {
+    let mut from = text.len().saturating_sub(most);
+    while !text.is_char_boundary(from) {
+        from += 1;
+    }
+    &text[from..]
+}
+
 /// The start of the line a boot whose record the firmware did not take
 /// writes in its place.
 pub const NOT_WRITTEN: &str = "BOOT RUNNING RECORD not written";
@@ -805,6 +814,17 @@ mod tests {
         assert!(enough(HUNG_AT_EXIT.as_bytes(), 12));
         assert!(!enough(HUNG_AT_EXIT.as_bytes(), 1));
         assert!(enough(&[b'x'; TAIL_BYTES], 12));
+    }
+
+    #[test]
+    fn the_lines_handed_to_the_engine_are_the_newest_whole_characters() {
+        assert_eq!(newest_that_fits("abc", 8), "abc");
+        assert_eq!(newest_that_fits("abc", 3), "abc");
+        assert_eq!(newest_that_fits("abc", 2), "bc");
+        // A replacement character is three bytes and never cut.
+        assert_eq!(newest_that_fits("a\u{fffd}b", 4), "\u{fffd}b");
+        assert_eq!(newest_that_fits("a\u{fffd}b", 3), "b");
+        assert_eq!(newest_that_fits("abc", 0), "");
     }
 
     /// cjcdzsc2007's boots 6 to 8: 6 hung, 7 was only the menu and wrote no

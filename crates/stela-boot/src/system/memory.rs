@@ -297,9 +297,13 @@ pub(super) fn reserve(
     };
     let code = allocate_large(sizes.code.bytes)?;
     let pool = allocate(sizes.pool)?;
-    // The handoff, then the loader's unstored lines (`Handoff::loader_lines`).
-    let handoff_page =
-        allocate((size_of::<Handoff>() + stela_boot_core::loader_lines::BYTES) as u64)?;
+    // The handoff, then the loader's unstored lines (`Handoff::loader_lines`)
+    // and the previous boot's (`Handoff::previous_boot`).
+    let handoff_page = allocate(
+        (size_of::<Handoff>()
+            + stela_boot_core::loader_lines::BYTES
+            + stela_boot_core::running_record::TAIL_BYTES) as u64,
+    )?;
     let trampoline = low_page(MemoryType::LOADER_CODE)?;
     let loader_tables = crate::paging::loader::Builder::new()?;
     let root = loader_tables.root();

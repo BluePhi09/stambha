@@ -1249,6 +1249,24 @@ fn load(
             bytes: output::unkept_lines(into) as u64,
         }
     };
+    // What the fallbacks a later step takes read of the boot before.
+    let previous_boot = {
+        let physical = handoff_page.physical
+            + (size_of::<Handoff>() + stela_boot_core::loader_lines::BYTES) as u64;
+        // SAFETY: the handoff allocation's tail past the lines above, sized
+        // for these and used by nothing else; the firmware's identity map is
+        // loaded.
+        let into = unsafe {
+            core::slice::from_raw_parts_mut(
+                physical as *mut u8,
+                stela_boot_core::running_record::TAIL_BYTES,
+            )
+        };
+        Region {
+            physical,
+            bytes: crate::stop_record::previous_boot_into(into) as u64,
+        }
+    };
     // SAFETY: fresh LOADER_DATA pages sized for the handoff.
     unsafe {
         handoff.write(Handoff {
@@ -1271,6 +1289,7 @@ fn load(
             history,
             history_bytes,
             loader_lines,
+            previous_boot,
             host,
             host_bytes,
             log_partition: log.map(|guid| guid.0),
@@ -1324,6 +1343,7 @@ fn load(
             serial_present: crate::serial::present(),
             intel_guc_earlier: crate::log_file::earlier_guc(),
             wifi_native_earlier: crate::log_file::earlier_wifi_native(),
+            pm_timer_port: crate::firmware::pm_timer_port().unwrap_or(0),
         });
     }
     // SAFETY: boot services ended; the completed root maps this code and

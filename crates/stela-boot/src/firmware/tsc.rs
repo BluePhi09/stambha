@@ -186,6 +186,12 @@ pub(crate) fn pm_timer_port() -> Option<u16> {
     }
 }
 
+/// Take the port the loader found, in the engine image, whose statics start
+/// empty; 0 is none.
+pub(crate) fn adopt_pm_timer_port(port: u16) {
+    PM_TIMER_PORT.store(port, Ordering::Relaxed);
+}
+
 struct Timers {
     pm: Option<Pm>,
     hpet: Option<Hpet>,

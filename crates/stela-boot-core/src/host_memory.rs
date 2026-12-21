@@ -155,7 +155,10 @@ pub const GPU_STARVED: u64 = GIB;
 /// size), with heaps of 2032 to 2736 MiB; on 0.6.7 the Arc PC stopped with
 /// "LLVM is out of memory" at 2318 MiB live of a 2658 MiB heap, its guest
 /// holding 3806 MiB, 734 MiB past its floor.
-pub const LOW_MEMORY_FREE: u64 = 10 * GIB;
+///
+/// It is compared with what the translation pack left ([`sizes`]), so a 12
+/// GB PC, about 11 GiB free before its pack takes a sixteenth, stays past it.
+pub const LOW_MEMORY_FREE: u64 = 9 * GIB;
 
 /// Whether a host with `free` bytes free is on the low-memory profile
 /// ([`LOW_MEMORY_FREE`]): with no integrated GPU that draws, the heap grows
@@ -1287,6 +1290,11 @@ fn budgeted_for(free: u64, cores: usize, runners: usize, rule: HeapRule) -> Resu
 /// `plenty` of RAM ([`FALLBACK_PLENTY`]) of what the engine keeps at the
 /// window ([`engine_keeps`]) and [`FALLBACK_DESKTOP`].
 fn fallback_lack(sizes: &Sizes, share: u64, plenty: bool) -> u64 {
+    // A heap this large bounds the pages at a desktop's already, and a
+    // reserve would only shrink it.
+    if plenty && sizes.heap + share >= HEAP_OWN + FALLBACK_DESKTOP {
+        return 0;
+    }
     let wanted = match plenty {
         true => engine_keeps(sizes.code.window) + FALLBACK_DESKTOP,
         false => HEAP_OWN + FALLBACK_LEAST,

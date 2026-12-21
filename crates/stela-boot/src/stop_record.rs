@@ -152,7 +152,9 @@ pub(crate) fn running() -> Option<Running> {
 }
 
 /// The lines in this USB's log of the last boot on this PC that got past the
-/// menu (`running_record::last_run`), which [`tell_unfinished`] keeps.
+/// menu (`running_record::last_run`), which [`tell_unfinished`] keeps in the
+/// loader and [`adopt_previous_boot`] in the engine, whose statics start
+/// empty.
 static PREVIOUS_BOOT: output::Global<Option<String>> =
     output::Global(core::cell::RefCell::new(None));
 
@@ -164,6 +166,31 @@ static PREVIOUS_BOOT: output::Global<Option<String>> =
 pub(crate) fn from_previous_boot<T>(decide: impl FnOnce(&str) -> Option<T>) -> Option<T> {
     let kept = PREVIOUS_BOOT.0.try_borrow().ok()?;
     decide(kept.as_deref()?)
+}
+
+/// Copy the previous boot's lines into `into`, the newest where they do not
+/// all fit, for the engine (`Handoff::previous_boot`): the bytes used, 0
+/// without them.
+pub(crate) fn previous_boot_into(into: &mut [u8]) -> usize {
+    let Ok(kept) = PREVIOUS_BOOT.0.try_borrow() else {
+        return 0;
+    };
+    let Some(text) = kept.as_deref() else {
+        return 0;
+    };
+    let newest = running_record::newest_that_fits(text, into.len());
+    into[..newest.len()].copy_from_slice(newest.as_bytes());
+    newest.len()
+}
+
+/// Take the lines the loader handed over, in the engine, once its heap is
+/// there.
+pub(crate) fn adopt_previous_boot(lines: &[u8]) {
+    if !lines.is_empty()
+        && let Ok(mut kept) = PREVIOUS_BOOT.0.try_borrow_mut()
+    {
+        *kept = Some(String::from_utf8_lossy(lines).into_owned());
+    }
 }
 
 /// Keep `running` and the log's `newest` lines, read before this boot's

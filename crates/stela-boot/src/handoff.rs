@@ -55,6 +55,11 @@ pub struct Handoff {
     /// closed (`output::unkept_lines`), in the handoff allocation's tail,
     /// which the engine's record starts with (`output::carry_loader_lines`).
     pub loader_lines: Region,
+    /// The lines of the last boot that got past the menu
+    /// (`stop_record::previous_boot_into`), in the handoff allocation's tail
+    /// past [`Self::loader_lines`]: the engine is a fresh copy of the image,
+    /// whose own static the loader never set. Empty without them.
+    pub previous_boot: Region,
     /// The loader's facts about the PC, as a host record, which the engine
     /// takes up (`host_inventory::restore`).
     pub host: [u8; crate::host_inventory::HANDOFF_BYTES],
@@ -180,6 +185,9 @@ pub struct Handoff {
     /// from the USB's log (`log_file::earlier_wifi_native`), for the same
     /// reason.
     pub(crate) wifi_native_earlier: Option<stela_boot_core::wifi_native::Record>,
+    /// The ACPI PM timer's port (`firmware::pm_timer_port`), 0 without one,
+    /// for the same reason.
+    pub(crate) pm_timer_port: u16,
 }
 
 /// A read of the firmware's real-time clock: its time as UTC and its
