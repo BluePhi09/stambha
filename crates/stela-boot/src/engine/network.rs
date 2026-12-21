@@ -1500,6 +1500,9 @@ pub struct GuestNetwork {
     /// Counts of the guest's lookups, HTTPS and TLS traffic and clock,
     /// for Apple's services apart ([`Self::report`]).
     facts: stela_runtime::net::facts::Facts,
+    /// The guest's frames by kind, its lease and what it asked for
+    /// ([`Self::report`]).
+    kinds: stela_runtime::net::facts::kinds::Kinds,
     /// Reports since the facts line was last looked at.
     facts_reports: u32,
     /// The guest's own DHCP exchange while unanswered, with what the host
@@ -1904,6 +1907,7 @@ impl GuestNetwork {
             carrier_checked: 0,
             longest_step: None,
             facts: Default::default(),
+            kinds: Default::default(),
             facts_reports: 0,
             dhcp: Default::default(),
             opened: output::now(),
@@ -2393,10 +2397,16 @@ impl GuestNetwork {
         // accepted or reset, TLS stopped with an alert, and its clock
         // against a time server's. Counts and codes only, no name or
         // address.
-        if self.facts_reports.is_multiple_of(SILENT_REPORTS)
-            && let Some(line) = self.facts.line()
-        {
-            output::arguments(format_args!("GUEST NETWORK facts {line}\n"));
+        if self.facts_reports.is_multiple_of(SILENT_REPORTS) {
+            if let Some(line) = self.facts.line() {
+                output::arguments(format_args!("GUEST NETWORK facts {line}\n"));
+            }
+            // The guest's frames by kind and what its lease gave it: a
+            // guest that asks for no name is told as one without an
+            // address, without a router or without a name server.
+            if let Some(line) = self.kinds.line() {
+                output::arguments(format_args!("GUEST NETWORK kinds {line}\n"));
+            }
         }
         self.facts_reports = self.facts_reports.wrapping_add(1);
         // A guest DHCP client that went unanswered: what it sent and what
@@ -2500,6 +2510,7 @@ impl GuestNetwork {
             match received {
                 Ok(Some(frame)) => {
                     self.facts.inbound(&frame);
+                    self.kinds.inbound(&frame, self.guest_mac.0);
                     self.dhcp.inbound(&frame);
                     self.received.push_back(frame);
                 }
@@ -2553,6 +2564,7 @@ impl GuestNetwork {
         let now = output::millis_since(self.opened);
         for frame in &frames {
             self.facts.outbound(frame);
+            self.kinds.outbound(frame);
             self.dhcp.outbound(frame, now);
         }
         self.unsent.extend(frames);
