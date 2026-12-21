@@ -2735,11 +2735,22 @@ fn prepare(
     }
 }
 
+/// Whether this boot's install check passed ([`check`]).
+static CHECK_PASSED: AtomicBool = AtomicBool::new(false);
+
+/// Whether [`open`] refused because its install check passed: the boot was
+/// asked for nothing more, so its end is no failure.
+pub fn check_passed() -> bool {
+    CHECK_PASSED.load(Ordering::Acquire)
+}
+
 /// Check the plan on `disk` with Stela's own driver, writing nothing
 /// (`disk_plan::Plan::check`, which is given the disk only to read), each
 /// step an `INSTALL CHECK` line of the log, the last its `RESULT`. The
 /// refusal that ends the boot there, as a check ends whatever it found:
-/// nothing after it writes the disk, or the firmware's `BootNext`.
+/// nothing after it writes the disk, or the firmware's `BootNext`. One that
+/// passed says so to the caller ([`check_passed`]), which ends the boot as
+/// done and not as failed.
 fn check(plan: &Plan, disk: &mut dyn BlockDevice, name: &str) -> crate::Refusal {
     let mut say = |line: &str| output::arguments(format_args!("INSTALL CHECK {line}\n"));
     match plan.check(&mut ReadOnly::new(disk), &mut say) {
@@ -2749,6 +2760,7 @@ fn check(plan: &Plan, disk: &mut dyn BlockDevice, name: &str) -> crate::Refusal 
                  table, no zeroes, no TRIM, no BootNext",
             );
             crate::status::done("PASS. Nothing was installed: this was only a check");
+            CHECK_PASSED.store(true, Ordering::Release);
             refuse!(
                 "Install check PASSED on {name}. Nothing was installed: this was only a check. \
                  Choose Install macOS to install: turn the PC off, start Stambha again, choose \
