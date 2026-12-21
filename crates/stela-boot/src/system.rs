@@ -995,6 +995,7 @@ fn load(
         pages,
         pages_held,
         arena_keep,
+        free,
         native_resources,
         native_task_allocations,
         stack,
@@ -1302,6 +1303,10 @@ fn load(
             gpu_pages: pages,
             gpu_pages_held: pages_held,
             gpu_arena_keep: arena_keep,
+            host_ram: stela_boot_core::display_choice::Ram {
+                free,
+                installed: crate::host_firmware::installed_ram(),
+            },
             gpu_census: storage::gpu_census(),
             device_skips,
             device_needs,

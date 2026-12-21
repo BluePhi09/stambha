@@ -39,6 +39,7 @@ pub mod crs;
 pub mod dell;
 pub mod device_memory;
 pub mod disk_speed;
+pub mod display_choice;
 pub mod dmar;
 pub mod doorbell;
 pub mod drivers_turn;

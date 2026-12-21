@@ -766,6 +766,53 @@ pub fn survey<D: Drm>(drm: &mut D) -> Result<Vec<Seen>, Error> {
         .collect()
 }
 
+/// A connected output as the choice of a smaller picture sees it
+/// ([`screens`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Screen {
+    /// The size of its native mode ([`native`]), which its scaler fills.
+    pub native: (u32, u32),
+    /// The sizes of the progressive modes it lists.
+    pub sizes: Vec<(u32, u32)>,
+    /// Giving the picture its size, it scales a size it does not list up to
+    /// its native mode ([`Wanted::Size`]).
+    pub scales: bool,
+    /// Showing another output's picture, it scales it so ([`follow`]).
+    /// An Intel laptop's panel scales only its own.
+    pub follows: bool,
+}
+
+/// The connected outputs with a mode that a controller reaches, in the
+/// order a take looks at them: the ones the firmware lit first, then DRM's
+/// order. A scaler that cannot be read counts as none.
+pub fn screens<D: Drm>(drm: &mut D) -> Result<Vec<Screen>, Error> {
+    let (crtcs, connectors) = resources(drm)?;
+    let mut screens = Vec::new();
+    for id in connectors {
+        let found = output(drm, id)?;
+        if !found.connected || reach(drm, &found.encoders, &crtcs)? == 0 {
+            continue;
+        }
+        let Some(own) = native(&found.modes) else {
+            continue;
+        };
+        let screen = Screen {
+            native: size_of_mode(&own),
+            sizes: found
+                .modes
+                .iter()
+                .filter(|mode| mode.flags & INTERLACED == 0)
+                .map(size_of_mode)
+                .collect(),
+            scales: matches!(scaling_property(drm, id, false), Ok(Some(_))),
+            follows: matches!(scaler(drm, id), Ok(Some(_))),
+        };
+        screens.push((found.lit, screen));
+    }
+    screens.sort_by_key(|(lit, _)| !lit);
+    Ok(screens.into_iter().map(|(_, screen)| screen).collect())
+}
+
 /// Whether connector `id` has a display as the driver last detected it.
 /// Linux probes a connector only for a request that lists no modes
 /// (`drm_mode_getconnector`), so this one has room for one mode, which
@@ -2161,7 +2208,15 @@ impl<D: Drm> Display<D> {
         // serves as a scaled picture's timing.
         let follow = match own {
             Some(mode) => Follow::Run(mode, None),
-            None => follow(&mut self.drm, connector, &found.modes, size, ran)?,
+            // One that scaled the picture before does so again with the same
+            // property: a laptop panel's on i915 and xe offers no "None",
+            // which [`follow`] asks for, and would stay dark.
+            None => match (self.heads[index].scaling, fit(&found.modes, size)) {
+                (Some(Scaling { property, .. }), Fit::Scaled(native)) => {
+                    Follow::Run(ran, Some(Scaling { property, native }))
+                }
+                _ => follow(&mut self.drm, connector, &found.modes, size, ran)?,
+            },
         };
         let role = match (index, &follow) {
             (0, Follow::Run(..)) => Role::Gives,
@@ -2305,6 +2360,11 @@ impl<D: Drm> Display<D> {
                 Ok((true, kind)) if !PANELS.contains(&kind)
             )
         })
+    }
+
+    /// The connected outputs, read anew ([`screens`]).
+    pub fn screens(&mut self) -> Result<Vec<Screen>, Error> {
+        screens(&mut self.drm)
     }
 
     /// How many outputs show the picture.

@@ -1504,3 +1504,31 @@ fn tier2_runs_only_when_asked() {
         assert_eq!(System::parse(line).err(), Some(error), "{line}");
     }
 }
+
+#[test]
+fn display_size_takes_a_size_or_native_and_the_last_wins() {
+    use crate::display_choice::Setting;
+    let plain = round_trip("--system");
+    assert_eq!(plain.display_setting(), Setting::Auto);
+    assert!(!plain.to_string().contains(DISPLAY_SIZE));
+    let native = round_trip(&format!("--system {DISPLAY_SIZE} native"));
+    assert_eq!(native.display_setting(), Setting::Native);
+    assert_eq!(native.to_string(), "--system --display-size native");
+    let size = round_trip(&format!("--system {DISPLAY_SIZE} 1366x768"));
+    assert_eq!(size.display_setting(), Setting::Size((1366, 768)));
+    assert_eq!(
+        round_trip("--system --display-size native --display-size 1280x800").display_setting(),
+        Setting::Size((1280, 800))
+    );
+    assert_eq!(
+        round_trip("--system --display-size 1280x800 --display-size native").display_setting(),
+        Setting::Native
+    );
+    for bad in ["auto", "0x768", "1366", "Native"] {
+        assert_eq!(
+            System::parse(&format!("--system --display-size {bad}")),
+            Err(Error::DisplaySize),
+            "{bad}"
+        );
+    }
+}
