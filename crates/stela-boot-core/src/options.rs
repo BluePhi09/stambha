@@ -608,7 +608,8 @@ pub const IO_CSTATES: &str = "--io-cstates";
 /// startup choice of its own, that setup never writes (so the options
 /// revision stays 13). A laptop with a precision touchpad takes `mt2`
 /// unasked ([`crate::laptop`]); `off` skips host touchpads and keeps them
-/// off the guest.
+/// off the guest, all but one on the i8042 (PS/2), which shares its
+/// controller with the keyboard.
 pub const TRACKPAD: &str = "--trackpad";
 
 /// The trackpad `--trackpad` cables: `off` skips host touchpads without

@@ -272,11 +272,8 @@ impl HostInput {
     pub fn add(&mut self, mut devices: Vec<InputDevice>) {
         if self.touchpads_off {
             let skipped = take_touchpads(&mut devices);
-            if !skipped.is_empty()
-                && let Some(root) = (unsafe { RestoreRoot::try_enter(self.inputs.root) })
-            {
-                drop(skipped);
-                drop(root);
+            if !skipped.is_empty() {
+                super::network::in_loader_root(self.inputs.root, || drop(skipped));
             }
         }
         if self.touch_frames {
