@@ -133,8 +133,8 @@ pub struct Attached<C: 'static> {
     pub hand_back: HandBack,
 }
 
-/// What hands a running function back before the PC restarts or powers
-/// off, as Linux's `mt7921_pci_shutdown` and `mt7925_pci_shutdown` do
+/// What hands a started function back, or one whose start failed, before
+/// the PC restarts or powers off, as Linux's `mt7921_pci_shutdown` and `mt7925_pci_shutdown` do
 /// ([`control::Control::hand_back`]): the function's BAR0 window and the
 /// owner that keeps it mapped.
 pub struct HandBack {
@@ -201,6 +201,17 @@ fn first_interface_band(chip: Chip) -> u8 {
 /// after a WLAN subsystem reset, before the function is given up.
 pub const BRING_UP_ATTEMPTS: u32 = 10;
 
+/// Whether the function stopped answering its registers (`bus_hung`), so
+/// nothing more is asked of it.
+fn gone(error: &AttachError) -> bool {
+    matches!(
+        error,
+        AttachError::Bootstrap(bootstrap::Error::Control(
+            control::Error::Unavailable { .. } | control::Error::Register(_)
+        ))
+    )
+}
+
 /// Whether a failed bring-up may succeed after a WLAN subsystem reset, as
 /// `mt7925_init_hardware` retries `__mt7925_init_hardware`. A function that
 /// stopped answering (`bus_hung`), one that refused ownership through every
@@ -208,10 +219,9 @@ pub const BRING_UP_ATTEMPTS: u32 = 10;
 /// a refused chip never will.
 fn retryable(error: &AttachError) -> bool {
     match error {
+        _ if gone(error) => false,
         AttachError::Bootstrap(bootstrap::Error::Control(
-            control::Error::Unavailable { .. }
-            | control::Error::Register(_)
-            | control::Error::DriverOwnRefused { .. },
+            control::Error::DriverOwnRefused { .. },
         )) => false,
         AttachError::Bootstrap(_) => true,
         _ => false,
@@ -517,7 +527,11 @@ impl<C: 'static> Recover<MmioBar, MmioQueue, C, &'static dyn PageSource> for Rec
 }
 
 /// Identify, boot and program the function `pci` names, then register its
-/// station interface and keep it connected to `inputs.network`.
+/// station interface and keep it connected to `inputs.network`. A failed
+/// start comes with its hand-back, which Linux's `remove` also runs after a
+/// failed `mt7921_init_work`, unless nothing was started or the function
+/// stopped answering. A chip that refused the driver gets it too, where
+/// Linux's probe leaves it as it is.
 ///
 /// # Safety
 /// [`Controller::new`]'s and [`Controller::install`]'s contracts hold for
@@ -525,6 +539,10 @@ impl<C: 'static> Recover<MmioBar, MmioQueue, C, &'static dyn PageSource> for Rec
 /// page source: `resource` keeps the claimed function and its uncached BAR0
 /// mapping, whose interrupts are off. They hold again for each later
 /// bring-up, which first resets the WLAN subsystem.
+#[allow(
+    clippy::result_large_err,
+    reason = "a failed attach hands back what returns its chip before a restart"
+)]
 pub unsafe fn attach<C: 'static>(
     pci: PciIdentity,
     base: NonNull<u8>,
@@ -532,16 +550,16 @@ pub unsafe fn attach<C: 'static>(
     resource: Arc<C>,
     domain: Arc<dyn DmaDomain>,
     inputs: Inputs,
-) -> Result<Attached<C>, AttachError> {
+) -> Result<Attached<C>, (AttachError, Option<HandBack>)> {
     // MT7920 (0x7920) has no Chip and stays refused.
     let Some(identity_chip) = pci.chip() else {
-        return Err(AttachError::UnsupportedChip(pci));
+        return Err((AttachError::UnsupportedChip(pci), None));
     };
     let alpha2 = inputs.network.country.unwrap_or(*b"00");
     let country = inputs
         .database
         .select(alpha2)
-        .map_err(|error| AttachError::Country(alpha2, error))?;
+        .map_err(|error| (AttachError::Country(alpha2, error), None))?;
     let mut hardware = Hardware {
         pci,
         base,
@@ -561,10 +579,6 @@ pub unsafe fn attach<C: 'static>(
         polled: false,
         own_refusal: None,
     };
-    // The attach runs the same stepped bring-up a recovery steps through,
-    // to completion.
-    let up = block_on(hardware.bring_up(None))?;
-    let own_refusal = hardware.own_refusal;
     let hand_back = HandBack {
         chip: identity_chip,
         base,
@@ -573,6 +587,16 @@ pub unsafe fn attach<C: 'static>(
         clock: inputs.clock,
         aspm: inputs.aspm,
     };
+    // The attach runs the same stepped bring-up a recovery steps through,
+    // to completion.
+    let up = match block_on(hardware.bring_up(None)) {
+        Ok(up) => up,
+        Err(error) => {
+            let hand_back = (!gone(&error)).then_some(hand_back);
+            return Err((error, hand_back));
+        }
+    };
+    let own_refusal = hardware.own_refusal;
     Ok(Attached {
         station: Station::new(
             up.link,
@@ -687,7 +711,7 @@ mod tests {
     #[test]
     fn a_failed_bring_up_is_retried_ten_times_unless_the_function_is_gone() {
         let firmware = || AttachError::Bootstrap(bootstrap::Error::FirmwareStatus(1));
-        let gone = || {
+        let gone_error = || {
             AttachError::Bootstrap(bootstrap::Error::Control(control::Error::Unavailable {
                 address: 0,
             }))
@@ -729,11 +753,13 @@ mod tests {
                 last: 4,
             },
         ));
+        // Only the one that stopped answering is not handed back.
+        assert!(gone(&gone_error()) && !gone(&refused) && !gone(&firmware()));
         // A function that stopped answering or refused ownership through its
-        // reset, or missing inputs, end at once.
+        // resets, or missing inputs, end at once.
         for error in [
             refused,
-            gone(),
+            gone_error(),
             AttachError::NoChannel,
             AttachError::NoAddress,
         ] {

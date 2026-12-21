@@ -3050,7 +3050,7 @@ const WIFI_REFUSED: &str = "Wi-Fi did not start: its MediaTek chip refused the d
 /// hand-back at the stop ([`hand_back_wifi`]).
 static WIFI_ROOT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
-/// Hand every running MediaTek Wi-Fi function back as Linux's
+/// Hand every MediaTek Wi-Fi function that started, or failed to, back as Linux's
 /// `mt7921_pci_shutdown` and `mt7925_pci_shutdown` do before a reboot or
 /// power-off (driver own, WFDMA stopped, WLAN subsystem reset), so the next
 /// boot does not find this one's firmware running: an RZ616 left running

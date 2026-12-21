@@ -240,8 +240,9 @@ impl Service {
         // A host Bluetooth controller lent to the guest is shut down as
         // Linux closes one, so the next system finds it (its drop).
         drop(self.bluetooth.take());
-        // A running MediaTek Wi-Fi is handed back as Linux's shutdown
-        // hands it back, not left with this boot's firmware running.
+        // A MediaTek Wi-Fi, started or not, is handed back as Linux's
+        // shutdown hands it back, not left with this boot's firmware
+        // running.
         super::storage::hand_back_wifi(before);
     }
 

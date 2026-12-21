@@ -1,6 +1,6 @@
 //! The Wi-Fi functions to hand back before the PC restarts or powers off,
 //! as Linux runs each driver's `shutdown` then: kept here as the probe
-//! attaches them, taken once by the stop.
+//! attaches them or fails to start them, taken once by the stop.
 use crate::net::wifi::mediatek::attach::HandBack;
 use alloc::{string::String, vec::Vec};
 use core::{
