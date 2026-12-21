@@ -523,6 +523,12 @@ pub trait Backend {
         MemoryBlocks::default()
     }
 
+    /// Releases unused backing blocks under memory pressure, returning
+    /// the bytes handed back to the driver. No live placement may move.
+    fn trim_spare_blocks(&mut self) -> u64 {
+        0
+    }
+
     /// Whether `memory` is a whole allocation, bound at GPU addresses of
     /// its own that freeing it unbinds, rather than a place in a block.
     fn whole_memory(&self, _memory: Memory) -> bool {

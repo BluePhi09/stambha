@@ -134,6 +134,10 @@ struct Block<M> {
     pool: Pool,
     memory: M,
     size: u64,
+    /// An outside job made this block for a call that has yet to place
+    /// anything in it. Trimming it before that call retries can send the
+    /// same job out again on every turn.
+    fresh: bool,
     /// The placed ranges by offset, with their sizes and tilings.
     ranges: BTreeMap<u64, (u64, Tiling)>,
 }
@@ -286,6 +290,7 @@ impl<M: Copy> Blocks<M> {
             },
             memory,
             size,
+            fresh: true,
             ranges: BTreeMap::new(),
         };
         self.blocks.insert(self.next, block);
@@ -341,6 +346,7 @@ impl<M: Copy> Blocks<M> {
                     pool,
                     memory,
                     size: candidate.block_bytes,
+                    fresh: false,
                     ranges: BTreeMap::new(),
                 };
                 // A request of at most half a block, aligned to at most
@@ -352,10 +358,9 @@ impl<M: Copy> Blocks<M> {
                 (id, offset)
             }
         };
-        self.blocks
-            .get_mut(&block)?
-            .ranges
-            .insert(offset, (request.size, request.tiling));
+        let placed = self.blocks.get_mut(&block)?;
+        placed.fresh = false;
+        placed.ranges.insert(offset, (request.size, request.tiling));
         Some(Place {
             block,
             offset,
@@ -395,6 +400,23 @@ impl<M: Copy> Blocks<M> {
     /// Records that a resource's own memory was freed.
     pub(super) fn release_own(&mut self) {
         self.own = self.own.saturating_sub(1);
+    }
+
+    /// Discards each pool's spare before the share is checked again.
+    /// Only ranges released by normal retirement can leave a spare.
+    /// Returns backing bytes, which may stay charged until the driver
+    /// releases their pages.
+    pub(super) fn release_spares<S: Source<Memory = M>>(&mut self, source: &mut S) -> u64 {
+        let mut bytes = 0u64;
+        self.blocks.retain(|_, block| {
+            if block.fresh || !block.ranges.is_empty() {
+                return true;
+            }
+            bytes = bytes.saturating_add(block.size);
+            source.free(block.memory);
+            false
+        });
+        bytes
     }
 
     /// Frees every empty block; answers how many.

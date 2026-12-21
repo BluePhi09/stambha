@@ -438,3 +438,31 @@ fn releasing_every_block_frees_its_memory() {
     assert_eq!(heaps.used, [0]);
     assert_eq!(blocks.memory(0), None);
 }
+
+#[test]
+fn pressure_trims_only_retired_spares_and_never_a_pending_adoption() {
+    let mut blocks = Blocks::new(4096);
+    let mut heaps = Heaps::new(&[32 * MIB]);
+    let fresh = heaps.allocate(0, 16 * MIB, Purpose::Block).unwrap();
+    blocks.adopt_block(0, true, fresh, 16 * MIB);
+    for _ in 0..32 {
+        let small = place(&mut blocks, &mut heaps, needs(65536, 64, Tiling::Linear));
+        let image = place(&mut blocks, &mut heaps, needs(61440, 4096, Tiling::Optimal));
+        assert!(blocks.release(&mut heaps, image));
+        assert_eq!(blocks.release_spares(&mut heaps), 0);
+        assert!(blocks.release(&mut heaps, small));
+        assert_eq!(blocks.release_spares(&mut heaps), 16 * MIB);
+        assert_eq!(blocks.release_spares(&mut heaps), 0);
+        assert_eq!(heaps.live, [(fresh, 0, 16 * MIB)]);
+    }
+    let mapped = placed(blocks.allocate(
+        &mut heaps,
+        needs(65536, 64, Tiling::Linear),
+        true,
+        &[candidate(0, 16 * MIB)],
+    ));
+    assert_eq!(blocks.release_spares(&mut heaps), 0);
+    assert!(blocks.release(&mut heaps, mapped));
+    assert_eq!(blocks.release_spares(&mut heaps), 16 * MIB);
+    assert!(heaps.live.is_empty());
+}

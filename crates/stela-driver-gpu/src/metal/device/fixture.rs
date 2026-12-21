@@ -202,6 +202,8 @@ pub(crate) struct MockBackend {
     /// The bytes of memory the driver has: an allocation past them fails
     /// as out of memory until memory is destroyed.
     pub(crate) memory_limit: Option<u64>,
+    /// Empty block backing still charged against the driver limit.
+    pub(crate) spare_bytes: u64,
     /// A wait on a semaphore lets the GPU finish everything submitted
     /// first ([`Self::finish`]), as a GPU still running does while the
     /// caller waits; the waits made, by semaphore, value and timeout.
@@ -329,13 +331,17 @@ impl MockBackend {
     fn take_memory(&self, bytes: u64) -> Result<()> {
         let live: u64 = self.live_memory.values().sum();
         match self.memory_limit {
-            Some(limit) if live + bytes > limit => Err(Error::OutOfMemory),
+            Some(limit) if live + bytes + self.spare_bytes > limit => Err(Error::OutOfMemory),
             _ => Ok(()),
         }
     }
 }
 
 impl Backend for MockBackend {
+    fn trim_spare_blocks(&mut self) -> u64 {
+        core::mem::take(&mut self.spare_bytes)
+    }
+
     fn acknowledge_idle(&mut self) -> Result<()> {
         self.idle_calls += 1;
         self.idle_error.map_or(Ok(()), Err)

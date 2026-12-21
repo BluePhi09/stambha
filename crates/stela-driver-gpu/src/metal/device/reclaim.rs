@@ -75,6 +75,9 @@ pub struct Reclaimed {
     pub chunks: u64,
     /// Released objects a bounded retirement had left undestroyed.
     pub released: u64,
+    /// Empty backing blocks returned to the driver. May overlap resource
+    /// bytes above, so never add this to the logical resource total.
+    pub blocks: u64,
     /// The command buffers that finished while the device waited for the
     /// work in flight, and the bytes their retirement freed: released
     /// objects they held back (upload chunks they carried count in
@@ -85,7 +88,11 @@ pub struct Reclaimed {
 
 impl Reclaimed {
     fn any(&self) -> bool {
-        self.recycled != 0 || self.chunks != 0 || self.released != 0 || self.retired_bytes != 0
+        self.recycled != 0
+            || self.chunks != 0
+            || self.released != 0
+            || self.blocks != 0
+            || self.retired_bytes != 0
     }
 
     fn and(self, more: Self) -> Self {
@@ -93,6 +100,7 @@ impl Reclaimed {
             recycled: self.recycled + more.recycled,
             chunks: self.chunks + more.chunks,
             released: self.released + more.released,
+            blocks: self.blocks.saturating_add(more.blocks),
             retired: self.retired + more.retired,
             retired_bytes: self.retired_bytes + more.retired_bytes,
         }
@@ -409,10 +417,19 @@ impl<B: Backend, C: Compiler> Device<B, C> {
         self.trim_recycled(0, 0)?;
         let chunks = self.drop_free_chunks();
         let released = self.destroy_released();
+        // A refusal at the share never gets to the backend allocator's
+        // own empty-block retry. Let the share see any pages returned,
+        // without presuming a driver free returned them synchronously.
+        let blocks = if self.share.is_some() && !self.lost {
+            self.backend.trim_spare_blocks()
+        } else {
+            0
+        };
         Ok(Reclaimed {
             recycled,
             chunks,
             released,
+            blocks,
             ..Reclaimed::default()
         })
     }
@@ -453,10 +470,14 @@ impl<B: Backend, C: Compiler> Device<B, C> {
                 mib(reclaimed.retired_bytes)
             ),
         };
+        let spares = match reclaimed.blocks {
+            0 => String::new(),
+            bytes => format!(" spare_blocks={}M", mib(bytes)),
+        };
         let outcome = match reclaimed.any() {
             false => format!("it kept nothing to free{}", waited.trim_end_matches(',')),
             true => format!(
-                "it freed recycled={}M chunks={}M released={}M{waited} and tried again, which {made}",
+                "it freed recycled={}M chunks={}M released={}M{spares}{waited} and tried again, which {made}",
                 mib(reclaimed.recycled),
                 mib(reclaimed.chunks),
                 mib(reclaimed.released),

@@ -4166,6 +4166,46 @@ fn guest_ram_a_device_imports_takes_none_of_the_share() {
     device.new_buffer(64 << 20, private).unwrap();
 }
 
+/// Empty blocks alone can pay for the retry. When Linux still counts
+/// their pages, the same retry must respect the share.
+#[test]
+fn freeing_spare_blocks_retries_only_when_the_share_has_room() {
+    use super::share::ShareState;
+    let private = options(StorageMode::Private);
+    let mut device = device_on(MockBackend::new());
+    device.share_memory(|| {
+        Some(ShareState {
+            held: 400 << 20,
+            limit: 1024 << 20,
+        })
+    });
+    let live: u64 = device.backend().live_memory.values().sum();
+    device.backend().memory_limit = Some(live + (16 << 20));
+    device.backend().spare_bytes = 16 << 20;
+    device.new_buffer(65536, private).unwrap();
+    assert_eq!(device.backend().spare_bytes, 0);
+    assert!(
+        device
+            .take_memory_note()
+            .unwrap()
+            .contains("spare_blocks=16M")
+    );
+
+    device.share_memory(|| {
+        Some(ShareState {
+            held: 535 << 20,
+            limit: 544 << 20,
+        })
+    });
+    device.backend().spare_bytes = 16 << 20;
+    assert_eq!(
+        device.new_buffer(65536, private).err(),
+        Some(Error::OutOfMemory)
+    );
+    assert_eq!(device.backend().spare_bytes, 0);
+    assert!(device.backend().waits.is_empty());
+}
+
 /// A device on a share that would refuse an allocation while released
 /// memory waits for the GPU's work in flight waits for that work, retires
 /// it and makes the allocation, with a note of its own, where it refused

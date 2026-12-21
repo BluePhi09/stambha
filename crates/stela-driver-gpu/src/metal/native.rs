@@ -606,6 +606,17 @@ struct Executables {
     representations: bool,
 }
 
+/// On a small shared ANV heap, a 64 MiB block per pool reserves a large
+/// part of Linux's page allowance. During Setup on an 8 GiB PC, four
+/// such blocks held only 91 MiB of placements. Use the pinned system
+/// block size there, including when planning a deferred allocation.
+/// A device with separate heaps or dedicated VRAM keeps its policy.
+fn small_anv_heap(snapshot: &PhysicalDevice) -> bool {
+    snapshot.identity.driver_id == DriverId::IntelOpenSourceMesa
+        && snapshot.identity.device_type == super::vulkan::PhysicalDeviceType::IntegratedGpu
+        && matches!(snapshot.memory.heaps.as_slice(), [heap] if heap.size < 2 << 30)
+}
+
 /// Whether the fault dump may ask `driver` for a pipeline's internal
 /// representations, which Stela's pipelines are created without asking to
 /// capture: NVK answers them (Mesa patch 0043), while the Vulkan spec makes
@@ -1060,6 +1071,13 @@ impl NativeBackend {
             idle: IdleProof::Unknown,
             idle_waited: 0,
         };
+        if small_anv_heap(&backend.snapshot) {
+            let block = blocks::block_bytes(backend.snapshot.memory.heaps[0].size, false);
+            (loader.log)(&format!(
+                "ANV shared heap: {} KiB blocks, trim spares on shortage",
+                block >> 10
+            ));
+        }
         // Dropping a partly built backend destroys what was created.
         let kernels = kernels?;
         backend.create_layout(family)?;
@@ -1513,6 +1531,7 @@ impl NativeBackend {
     ) -> Vec<Candidate> {
         let memory = &self.snapshot.memory;
         let atom = self.snapshot.limits.non_coherent_atom_size.max(1);
+        let small = small_anv_heap(&self.snapshot);
         objects::memory_candidates(memory, requirements.memory_type_bits, request)
             .into_iter()
             .map(|index| {
@@ -1526,7 +1545,7 @@ impl NativeBackend {
                 let coherent = properties.contains(super::vulkan::MemoryProperties::HOST_COHERENT);
                 Candidate {
                     memory_type: index,
-                    block_bytes: blocks::block_bytes(heap, device_local),
+                    block_bytes: blocks::block_bytes(heap, device_local && !small),
                     atom: if request.mapped && !coherent { atom } else { 1 },
                 }
             })
@@ -3863,6 +3882,21 @@ impl Backend for NativeBackend {
 
     fn memory_blocks(&self) -> MemoryBlocks {
         self.memories.blocks.report()
+    }
+
+    fn trim_spare_blocks(&mut self) -> u64 {
+        if !small_anv_heap(&self.snapshot) {
+            return 0;
+        }
+        let mut source = memory::Allocator {
+            device: &self.device,
+            types: &self.snapshot.memory.types,
+            mappings: &mut self.mappings,
+            zeroing: &mut self.zeroing,
+            mapped: false,
+            dedicated: None,
+        };
+        self.memories.blocks.release_spares(&mut source)
     }
 
     fn whole_memory(&self, memory: Memory) -> bool {
