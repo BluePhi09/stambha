@@ -176,28 +176,38 @@ pub fn assumed_size_mm(width: u32, height: u32) -> (u32, u32) {
     (mm(w), mm(h))
 }
 
-/// The widest mode SkyLight's density rule may still double: a panel
-/// narrower than this at 2x would leave macOS fewer than 1280 points across.
-const DOUBLED_WIDTH: u32 = 2560;
-/// The most pixels per inch an image narrower than [`DOUBLED_WIDTH`] is
-/// published at: below 2 x 110 / 1.5 (146.7), the density SkyLight's rule
-/// keeps at its native scale.
+/// The least points across and down a doubled desktop has room for macOS's
+/// setup window in: a panel whose half is smaller either way is kept at its
+/// native scale ([`published_size_mm`]). A 2160 x 1440 or 2256 x 1504 laptop
+/// stays doubled.
+const LEAST_DOUBLED: (u32, u32) = (1024, 700);
+/// The pixels per inch such a panel is published at: below 2 x 110 / 1.5
+/// (146.7), up to which SkyLight's density rule keeps the native scale.
 const SINGLE_SCALE_PPI: u32 = 140;
 
-/// `size_mm` for `mode` as macOS is told it: a small, dense panel's image
-/// grown to [`SINGLE_SCALE_PPI`], so that macOS keeps it at its native scale
-/// instead of doubling it. A ThinkPad T14 Gen 2's 1920 x 1080 panel, 309 x
-/// 174 mm (157 ppi), was doubled to a desktop like 960 x 540, too small for
-/// macOS's setup window. A monitor up to that density keeps its size.
+/// Whether SkyLight's density rule doubles a `width` pixel image of
+/// `width_mm`: past 146.7 pixels per inch its half density is nearer 110 ppi
+/// than its own. The rule reads the width in whole centimetres
+/// ([`Advertised::display_attributes`]), at 0.3937 inches each.
+fn doubled(width: u32, width_mm: u32) -> bool {
+    u64::from(width) * 3 * 10_000 > u64::from(width_mm.div_ceil(10)) * 3937 * 440
+}
+
+/// `size_mm` for `mode` as macOS is told it: the image of a panel that macOS
+/// would double to a desktop smaller than [`LEAST_DOUBLED`] grown to
+/// [`SINGLE_SCALE_PPI`], so that macOS keeps it at its native scale. A
+/// ThinkPad T14 Gen 2's 1920 x 1080 panel, 309 x 174 mm (157 ppi), was
+/// doubled to a desktop like 960 x 540, too small for macOS's setup window.
+/// Any other keeps its size, and so its identity ([`identity`]). `mode` is
+/// the one macOS is given, so a panel run in a smaller size
+/// (`--display-size`, or chosen on an 8 GB PC) is judged by that size.
 pub fn published_size_mm(mode: Mode, size_mm: (u32, u32)) -> (u32, u32) {
     let (width_mm, height_mm) = size_mm;
-    if mode.width >= DOUBLED_WIDTH || width_mm == 0 || height_mm == 0 {
+    let small = mode.width < 2 * LEAST_DOUBLED.0 || mode.height < 2 * LEAST_DOUBLED.1;
+    if width_mm == 0 || height_mm == 0 || !small || !doubled(mode.width, width_mm) {
         return size_mm;
     }
     let least_mm = (u64::from(mode.width) * 254).div_ceil(u64::from(SINGLE_SCALE_PPI) * 10);
-    if u64::from(width_mm) >= least_mm {
-        return size_mm;
-    }
     let grown_height = (u64::from(height_mm) * least_mm).div_ceil(u64::from(width_mm));
     (least_mm as u32, grown_height as u32)
 }
@@ -835,6 +845,7 @@ impl Advertised {
             height: get(&self.timing, 0x28),
             format: super::super::scanout::PixelFormat::Bgra8888,
         };
+        let size_mm = size_mm.map(|size| published_size_mm(mode, size));
         let mut rates: Vec<u32> = rates
             .iter()
             .copied()
@@ -1562,6 +1573,40 @@ mod tests {
             // Building the answers again gives the same bytes: nothing in
             // them depends on when they are asked.
             assert_eq!(Advertised::sized(mode, 60_000, size).unwrap(), a);
+        }
+    }
+
+    #[test]
+    fn only_a_panel_doubled_to_too_small_a_desktop_is_published_larger() {
+        let mode = |width, height| Mode {
+            width,
+            height,
+            format: PixelFormat::Bgra8888,
+        };
+        for (mode, size, published, scale) in [
+            // 14" and 13.3" 1920 x 1080 and 1920 x 1200 laptops.
+            (FULL_HD, (309, 174), (349, 197), 1),
+            (FULL_HD, (294, 165), (349, 196), 1),
+            (mode(1920, 1200), (302, 189), (349, 219), 1),
+            // Up to 146.7 ppi macOS doubles nothing: a 15" and a 15.6" one.
+            (FULL_HD, (331, 186), (331, 186), 1),
+            (FULL_HD, (344, 194), (344, 194), 1),
+            // Doubled to a desktop with room: 1080 x 720, 1128 x 752 and
+            // 1280 x 720.
+            (mode(2160, 1440), (296, 197), (296, 197), 2),
+            (mode(2256, 1504), (285, 190), (285, 190), 2),
+            (mode(2560, 1440), (309, 174), (309, 174), 2),
+            // Run in the smaller size an 8 GB PC chooses: the 14" one is no
+            // longer dense, a 10.1" 2560 x 1600 one still is.
+            (mode(1366, 768), (309, 174), (309, 174), 1),
+            (mode(1280, 800), (217, 136), (233, 147), 1),
+        ] {
+            assert_eq!(published_size_mm(mode, size), published, "{mode:?}");
+            assert_eq!(published_size_mm(mode, published), published);
+            let attributes = Advertised::sized(mode, 60_000, Some(size))
+                .unwrap()
+                .display_attributes();
+            assert_eq!(density_default_scale(&attributes), scale, "{mode:?}");
         }
     }
 
