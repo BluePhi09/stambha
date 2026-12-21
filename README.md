@@ -9,7 +9,7 @@
 | | What it means |
 |---|---|
 | 🖥️ **macOS on your PC** | Apple-silicon macOS boots, with GPU acceleration on NVIDIA (GTX 16, RTX 20/30/40/50) and AMD Radeon (RX 6000, 7000 and 9000) |
-| ⚡ **About 1.5x faster than Stela 0.5.0** | Hundreds of translator and engine improvements, and Apple's matrix engine (AMX) running natively on your CPU |
+| ⚡ **About 1.5x faster than the code it started from** | Hundreds of translator and engine improvements, and Apple's matrix engine (AMX) running natively on your CPU |
 | 🛡️ **Steady** | No Wi-Fi freezes, laptop touchpads stay working, and a macOS crash stops cleanly with the log saved |
 | 📶 **macOS's own Wi-Fi menu** | Click the Wi-Fi icon, pick your network, type the password. Works on Realtek RTL8852CE, Intel AX201 and AX211, and MediaTek MT7921 and MT7922 (AMD RZ616). Experimental on Intel AX200/AX210/BE200/BE201, MediaTek MT7920/MT7925/MT7902, Realtek RTL8822CE/RTL8821CE/RTL8852BE and Broadcom BCM4350 (Dell DW1820A, WPA2 only) |
 | 🔊 **Sound and Bluetooth** | macOS plays through your PC's speakers or headphone jack, and pairs mice, keyboards, headphones and phones. Microphones don't work yet |
@@ -34,7 +34,7 @@ Installing macOS next to Windows or Linux should never risk them. Stambha's inst
 
 1. **[Download Stambha](https://github.com/garvitsurana271/stambha/releases/latest)** for Windows or Linux. One download
    covers NVIDIA, AMD and Intel graphics; test builds are on Discord.
-2. **Make the USB stick:** run `stambha create` and pick your stick. Already on Stela? `stambha update` keeps your macOS.
+2. **Make the USB stick:** run `stambha create` and pick your stick. Already have one? `stambha update` keeps your macOS.
 3. **Boot from the stick** and choose **Install macOS**. It installs into empty space next to your other systems.
 
 Stuck? **[Join the Discord](https://discord.gg/M66z9fPJy5)**: help, hardware reports and early builds live there.
@@ -87,18 +87,15 @@ report helps just as much. Questions: the **#faq** channel on [Discord](https://
 
 ## Credits
 
-- Stambha is built on [Stela](https://github.com/tylertms/Stela) by **Tyler Smith** (tylertms): the translator, the
-  Metal driver and the Apple-silicon hardware model come from his work. Thank you, Tyler.
+- Stambha is created and maintained by **Garvit Surana** ([@garvitsurana271](https://github.com/garvitsurana271)).
 - The Wi-Fi driver is a Rust port of Linux's `rtw89` by Realtek and the Linux wireless developers; the experimental
   Broadcom BCM4350 driver ports Linux's `brcmfmac` (Broadcom Corporation, ISC licence).
-- Mesa, Linux and LLVM: see [NOTICE](NOTICE).
+- Stambha started from open-source code by Stela, Mesa, Linux and LLVM: see [NOTICE](NOTICE).
 - Code from [rqffael](https://github.com/rqffael), [Cheering19](https://github.com/Cheering19), [MGKFN](https://github.com/MGKFN),
   [BluePhi09](https://github.com/BluePhi09), [MiniSkoot32](https://github.com/MiniSkoot32) (the `stambha readme`, `license` and `notice`
   commands), [gqm321](https://github.com/gqm321), [meuhland](https://github.com/meuhland), [G-Nug85](https://github.com/G-Nug85),
   Android-Artisan, [justpainful](https://github.com/justpainful) and [CiccioBro17](https://github.com/CiccioBro17).
 - Everyone who tests and sends a log.
-
-Maintained by **Garvit Surana** ([@garvitsurana271](https://github.com/garvitsurana271)).
 
 ## Legal
 
