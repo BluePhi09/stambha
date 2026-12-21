@@ -1537,10 +1537,11 @@ fn a_write_behind_a_discard_waits_for_the_discard_s_own_deadline() {
             fua: false,
         })
         .unwrap();
-    crate::test_clock::advance(clock, 30_000_000 - 1);
+    // The virtual counter also moves a little at each read of it.
+    crate::test_clock::advance(clock, 30_000_000 - 1000);
     assert_eq!(disk.finish(write), None);
     assert!(disk.controller.borrow().aborts.is_empty(), "still erasing");
-    crate::test_clock::advance(clock, 1);
+    crate::test_clock::advance(clock, 1000);
     assert_eq!(disk.finish(erase), None);
     assert_eq!(disk.controller.borrow().aborts.len(), 2);
 }
