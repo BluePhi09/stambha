@@ -261,9 +261,9 @@ pub(crate) fn set_low_memory(free: u64) {
     #[cfg(feature = "nvk")]
     stela_drivers::gpu::metal::device::share::set_low_memory(true);
     crate::output::arguments(format_args!(
-        "GPU MEMORY low-memory profile: an integrated GPU's resources past 4M have memory of \
-         their own and the others share 16M blocks, and its share is counted by what the driver \
-         really holds\n"
+        "GPU MEMORY low-memory profile: an Intel GPU's descriptor heap is an eighth of a larger \
+         PC's; an integrated GPU's resources past 4M have memory of their own and the others \
+         share 16M blocks, and its share is counted by what the driver really holds\n"
     ));
 }
 
