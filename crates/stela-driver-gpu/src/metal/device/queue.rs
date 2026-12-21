@@ -441,6 +441,48 @@ impl HeldBatch {
     }
 }
 
+/// How far the timestamps in `pool`, a command buffer's with `marks` and
+/// the pipelines it `bound`, got: read without waiting.
+fn span_progress<B: Backend>(
+    backend: &mut B,
+    pipelines: &super::pipelines::Pipelines,
+    pool: QueryPool,
+    marks: &Marks,
+    bound: &[BoundPipeline],
+) -> crate::metal::fault_dump::Progress {
+    use crate::metal::fault_dump::Progress;
+    let count = marks.spans.len();
+    let mut stamps = alloc::vec![None; count + 1];
+    if let Err(error) = backend.query_progress(pool, 0, &mut stamps) {
+        return Progress::Unreadable(format!("{error:?}"));
+    }
+    match stamps.iter().take_while(|stamp| stamp.is_some()).count() {
+        0 => Progress::NotStarted,
+        written if written > count => Progress::Ended { count },
+        written => {
+            let index = written - 1;
+            let pipelines = marks.spans[index]
+                .iter()
+                .filter_map(|&at| bound.get(usize::from(at)))
+                .map(|&pipeline| {
+                    let label = match pipeline {
+                        BoundPipeline::Render(id) => format!("render {id}"),
+                        BoundPipeline::Compute(id) => format!("compute {id}"),
+                    };
+                    let entries = pipelines.entries(pipeline).unwrap_or_default();
+                    format!("{label} ({})", super::gpu_times::names(entries))
+                })
+                .collect();
+            Progress::Stopped {
+                index,
+                count,
+                shape: marks.shapes[index].hang_detail(),
+                pipelines,
+            }
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub(super) struct Queue {
     /// Upload chunks with their memory; free ones are reused.
@@ -486,6 +528,11 @@ pub(super) struct Queue {
     /// serial, oldest first; none for one whose timestamps were not written
     /// (it ended in an error).
     times: VecDeque<(u64, Option<[u64; 2]>)>,
+    /// The latest command buffer the driver reported complete with a span
+    /// begun and never ended, and where it stopped, until a later one ends
+    /// whole: the work a GPU hung in. A reset of the hung context (i915)
+    /// signals its work's completion before a submission reports the loss.
+    ended_by_reset: Option<(u64, crate::metal::fault_dump::Progress)>,
     /// Where retired command buffers' time went, for the platform's report.
     clock: GpuClock,
     /// Per-pass timing without `--profile`'s global switch, for tests.
@@ -2056,7 +2103,7 @@ impl<B: Backend, C: Compiler> Device<B, C> {
     ///
     /// [`fault_dump::MAX_PROGRESS`]: crate::metal::fault_dump::MAX_PROGRESS
     pub(super) fn unfinished_progress(&mut self) -> Vec<(u64, crate::metal::fault_dump::Progress)> {
-        use crate::metal::fault_dump::{MAX_PROGRESS, Progress};
+        use crate::metal::fault_dump::MAX_PROGRESS;
         let mut progress = Vec::new();
         let unfinished = self
             .queue
@@ -2067,39 +2114,37 @@ impl<B: Backend, C: Compiler> Device<B, C> {
             let Some((pool, marks)) = &flight.times else {
                 continue;
             };
-            let count = marks.spans.len();
-            let mut stamps = alloc::vec![None; count + 1];
-            let found = match self.backend.query_progress(*pool, 0, &mut stamps) {
-                Err(error) => Progress::Unreadable(format!("{error:?}")),
-                Ok(()) => match stamps.iter().take_while(|stamp| stamp.is_some()).count() {
-                    0 => Progress::NotStarted,
-                    written if written > count => Progress::Ended { count },
-                    written => {
-                        let index = written - 1;
-                        let pipelines = marks.spans[index]
-                            .iter()
-                            .filter_map(|&bound| flight.pipelines.get(usize::from(bound)))
-                            .map(|&pipeline| {
-                                let label = match pipeline {
-                                    BoundPipeline::Render(id) => format!("render {id}"),
-                                    BoundPipeline::Compute(id) => format!("compute {id}"),
-                                };
-                                let entries = self.pipelines.entries(pipeline).unwrap_or_default();
-                                format!("{label} ({})", super::gpu_times::names(entries))
-                            })
-                            .collect();
-                        Progress::Stopped {
-                            index,
-                            count,
-                            shape: marks.shapes[index].hang_detail(),
-                            pipelines,
-                        }
-                    }
-                },
-            };
+            let found = span_progress(
+                &mut self.backend,
+                &self.pipelines,
+                *pool,
+                marks,
+                &flight.pipelines,
+            );
             progress.push((flight.serial, found));
         }
         progress
+    }
+
+    /// The command buffer the driver reported complete though the GPU never
+    /// ended it, and where it stopped, while none after it ended whole.
+    pub(super) fn ended_by_reset(&self) -> Option<&(u64, crate::metal::fault_dump::Progress)> {
+        self.queue.ended_by_reset.as_ref()
+    }
+
+    /// Notes command buffer `serial`, reported complete with timestamps
+    /// missing, where they show a span begun and never ended.
+    fn note_ended_by_reset(
+        &mut self,
+        serial: u64,
+        pool: QueryPool,
+        marks: &Marks,
+        bound: &[BoundPipeline],
+    ) {
+        let progress = span_progress(&mut self.backend, &self.pipelines, pool, marks, bound);
+        if matches!(progress, crate::metal::fault_dump::Progress::Stopped { .. }) {
+            self.queue.ended_by_reset = Some((serial, progress));
+        }
     }
 
     /// Submits ready held work, retires completed command buffers and
@@ -2517,6 +2562,9 @@ impl<B: Backend, C: Compiler> Device<B, C> {
                     Ok(true) => {
                         let times = [read[0], read[read.len() - 1]];
                         self.keep_times(flight.serial, Some(times));
+                        self.queue
+                            .ended_by_reset
+                            .take_if(|(serial, _)| *serial < flight.serial);
                         let frequency = u128::from(self.capabilities.timestamp_frequency);
                         let ns =
                             |ticks: u64| (u128::from(ticks) * 1_000_000_000 / frequency) as u64;
@@ -2589,9 +2637,13 @@ impl<B: Backend, C: Compiler> Device<B, C> {
                             spans,
                         );
                     }
-                    Ok(false) => self.keep_times(flight.serial, None),
+                    Ok(false) => {
+                        self.keep_times(flight.serial, None);
+                        self.note_ended_by_reset(flight.serial, pool, &marks, &flight.pipelines);
+                    }
                     Err(error) => {
                         self.keep_times(flight.serial, None);
+                        self.note_ended_by_reset(flight.serial, pool, &marks, &flight.pipelines);
                         outcome = outcome.and(Err(error));
                     }
                 }
