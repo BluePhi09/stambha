@@ -44,7 +44,9 @@ pub const DHCP_WAIT_US: u64 = 60_000_000;
 /// Seconds between DHCPDISCOVERs while no server answered: RFC 2131 4.1's
 /// first retransmission delay, where smoltcp's default waits 10 s. The
 /// first DISCOVER goes out as the link comes up, when a switch or the
-/// adapter itself often still drops it, so the lease came 10 s late.
+/// adapter itself often still drops it, so the lease came 10 s late. Every
+/// DISCOVER of one discovery carries the same transaction, so an OFFER that
+/// takes longer than this is still taken.
 const DHCP_DISCOVER_SECONDS: u64 = 4;
 /// How long a lookup waits for an address family and a DNS server before
 /// it asks one.
