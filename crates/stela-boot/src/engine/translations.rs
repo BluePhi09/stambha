@@ -250,24 +250,33 @@ fn is_system_volume(handle: uefi::Handle) -> bool {
 pub(super) enum Medium {
     /// Not on USB and no EFI system partition: the PC's own disk.
     Internal,
-    /// On USB or an EFI system partition, in the firmware's order.
-    Other { usb: bool },
+    /// On USB or an EFI system partition (`system`), in the firmware's
+    /// order.
+    Other { usb: bool, system: bool },
 }
 
 impl Medium {
     fn of(handle: uefi::Handle) -> Self {
         let usb = is_usb_volume(handle);
-        match usb || is_system_volume(handle) {
+        let system = is_system_volume(handle);
+        match usb || system {
             false => Self::Internal,
-            true => Self::Other { usb },
+            true => Self::Other { usb, system },
         }
+    }
+
+    /// Whether a store here is passed over for the next volume's: one on an
+    /// EFI system partition without `--store-esp`, whose partition the boot
+    /// would refuse to open (`Named::store`).
+    pub(super) fn passed_over(self, store_esp: bool) -> bool {
+        !store_esp && matches!(self, Self::Other { system: true, .. })
     }
 
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::Internal => "the PC's own disk",
-            Self::Other { usb: true } => "a USB disk",
-            Self::Other { usb: false } => "an EFI system partition",
+            Self::Other { usb: true, .. } => "a USB disk",
+            Self::Other { usb: false, .. } => "an EFI system partition",
         }
     }
 }
@@ -350,8 +359,9 @@ pub struct Opened {
 /// budget holds ([`writer::resident_records`]). With `background`
 /// (`--pack-preload`), a pack read on demand also gets the memory its budget
 /// leaves for its records in the file, to read them into once the guest
-/// runs. `None` when no volume has a store.
-pub fn read(budget: u64, background: bool) -> Option<Opened> {
+/// runs. A store on an EFI system partition is passed over without
+/// `store_esp` (`--store-esp`). `None` when no volume has a store.
+pub fn read(budget: u64, background: bool, store_esp: bool) -> Option<Opened> {
     let translator = translations::translator_id();
     for (handle, medium) in store_handles()? {
         let Ok(mut volume) = boot::open_protocol_exclusive::<SimpleFileSystem>(handle) else {
@@ -364,6 +374,13 @@ pub fn read(budget: u64, background: bool) -> Option<Opened> {
         let Some(bound) = bound(&mut root) else {
             continue;
         };
+        if medium.passed_over(store_esp) {
+            output::arguments(format_args!(
+                "TRANSLATIONS store on an EFI system partition passed over: `--store-esp` lets \
+                 Stambha use it\n"
+            ));
+            continue;
+        }
         // What this PC's RAM reads of the pack.
         let ram = bound.min(budget);
         let path = pack_path(&translator, "\\");

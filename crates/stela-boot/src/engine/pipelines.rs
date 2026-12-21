@@ -69,9 +69,14 @@ const PIECE_BYTES: u64 = 128 << 10;
 const QUIET_MILLIS: u64 = 30_000;
 
 /// The pipelines the store's volume holds, as the handoff file's pages:
-/// run before boot services end. `None` without a store or its file.
-pub fn read() -> Option<Region> {
-    for (handle, _) in translations::store_handles()? {
+/// run before boot services end. As the translations', a store on an EFI
+/// system partition is passed over without `store_esp` (`--store-esp`).
+/// `None` without a store or its file.
+pub fn read(store_esp: bool) -> Option<Region> {
+    for (handle, medium) in translations::store_handles()? {
+        if medium.passed_over(store_esp) {
+            continue;
+        }
         let Ok(mut volume) = boot::open_protocol_exclusive::<SimpleFileSystem>(handle) else {
             continue;
         };
