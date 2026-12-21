@@ -2362,6 +2362,11 @@ impl<D: Drm> Display<D> {
         })
     }
 
+    /// The connected outputs, read anew ([`screens`]).
+    pub fn screens(&mut self) -> Result<Vec<Screen>, Error> {
+        screens(&mut self.drm)
+    }
+
     /// How many outputs show the picture.
     pub fn outputs(&self) -> usize {
         self.heads.len()

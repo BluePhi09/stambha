@@ -3737,6 +3737,11 @@ pub(super) fn serve(
                 display::take_from(from, wanted, shown, size);
             })
         });
+        // The display was sized for the GPU that was to draw; an integrated
+        // one that draws in its place may need a smaller one.
+        if let Some(drawing) = gate::served_gpu(0) {
+            super::storage::in_gpu_start(|| display::resize_for(drawing, wanted, size));
+        }
         report_drawer(&errors);
         super::storage::in_gpu_start(|| release_unshown(&errors));
     }

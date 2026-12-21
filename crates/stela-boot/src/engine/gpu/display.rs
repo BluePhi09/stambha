@@ -700,6 +700,10 @@ static TAKEN: Taken = Taken(UnsafeCell::new((None, Vec::new())));
 /// The bound GPU whose output [`take`] took, or `usize::MAX`.
 static TAKEN_INDEX: AtomicUsize = AtomicUsize::new(usize::MAX);
 
+/// Whether the display was sized for an integrated GPU that draws it
+/// ([`take_from`]), so [`resize_for`] has nothing to change.
+static SIZED_INTEGRATED: AtomicBool = AtomicBool::new(false);
+
 /// The bound GPU, by its index, whose output took the connected display.
 pub(super) fn taken_index() -> Option<usize> {
     let index = TAKEN_INDEX.load(Ordering::Relaxed);
@@ -890,6 +894,7 @@ pub(in crate::engine) fn take_from(
                 }
                 report_taken(name, index, &mut display, choice, sizing.ram, drawing);
                 TAKEN_INDEX.store(index, Ordering::Relaxed);
+                SIZED_INTEGRATED.store(integrated, Ordering::Relaxed);
                 crate::status::take_screen(Some(screen(&display)));
                 for (_, fd) in waiting.drain(..) {
                     client::close_descriptor(fd);
@@ -1022,6 +1027,71 @@ fn report_taken(
     }
     report_outputs(name, display);
     report_listings(name, display);
+}
+
+/// Take the display again in a smaller size where it was sized for a GPU
+/// with memory of its own that then opened no Metal device, and the
+/// integrated GPU at `drawing` draws in its place, on a PC with little RAM
+/// (`display_choice::choose`). The guest's mode is not set yet and follows
+/// the display. Nothing changes where no smaller size is chosen; where the
+/// smaller take fails, the display is taken in its own size again.
+pub(super) fn resize_for(drawing: usize, wanted: (usize, usize), sizing: super::Sizing) {
+    let (Some(gpu), Some(index)) = (super::installed(), taken_index()) else {
+        return;
+    };
+    if SIZED_INTEGRATED.load(Ordering::Relaxed)
+        || !super::gate::integrated(drawing, &gpu.start.bound[drawing])
+    {
+        return;
+    }
+    // SAFETY: the one boot CPU, after `take` and before `scanout`.
+    let (taken, waiting) = unsafe { &mut *TAKEN.0.get() };
+    let Some((_, display)) = taken.as_mut() else {
+        return;
+    };
+    let choice = display_choice::choose(sizing.setting, sizing.ram, true, || {
+        screens_of(display.screens())
+    });
+    let display_choice::Choice::Lowered { size, .. } = choice else {
+        return;
+    };
+    if display.size() == size {
+        return;
+    }
+    // The release unmaps the buffer the console draws on.
+    if !crate::console::forget_screen() {
+        output::arguments(format_args!(
+            "GPU display: the console was busy, so the display keeps its size though the GPU {} \
+             draws in this PC's RAM\n",
+            gpu.start.bound[drawing].name
+        ));
+        return;
+    }
+    let Some((name, display)) = taken.take() else {
+        return;
+    };
+    output::arguments(format_args!(
+        "GPU {name}: the integrated GPU {} draws in place of one with memory of its own, so the \
+         display is taken again in a smaller size\n",
+        gpu.start.bound[drawing].name
+    ));
+    let Node(fd) = display.release();
+    match take_as(&name, fd, (wanted.0 as u32, wanted.1 as u32), choice) {
+        Ok(mut display) => {
+            report_taken(&name, index, &mut display, choice, sizing.ram, Some(drawing));
+            SIZED_INTEGRATED.store(true, Ordering::Relaxed);
+            crate::status::take_screen(Some(screen(&display)));
+            *taken = Some((name, display));
+        }
+        Err(error) => {
+            output::arguments(format_args!(
+                "GPU {name}: no display when taken again: {error:?}; it is looked for once a \
+                 second\n"
+            ));
+            TAKEN_INDEX.store(usize::MAX, Ordering::Relaxed);
+            waiting.push((name, fd));
+        }
+    }
 }
 
 /// The mode of the display [`take`] took, before the board's DCP takes it.
