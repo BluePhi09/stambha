@@ -761,6 +761,31 @@ impl<'a> Binding<'a> {
     pub(crate) fn context_for_test(&self) -> *mut c_void {
         self.context.cast()
     }
+    /// One access of ACPICA's to a field of `data`'s size, wider than the
+    /// u64 it passes narrower ones in, at `address`: a read with `function`
+    /// 0, a write with 1.
+    #[cfg(test)]
+    pub(crate) fn wide_region_for_test(
+        &self,
+        function: u32,
+        address: u64,
+        data: &mut [u8],
+    ) -> Status {
+        assert!(data.len() > 8);
+        let context = self.context.cast::<c_void>();
+        // SAFETY: the installed handler's live context, and a buffer of the
+        // access's bytes.
+        unsafe {
+            region(
+                function,
+                address,
+                data.len() as u32 * 8,
+                data.as_mut_ptr().cast(),
+                context,
+                context,
+            )
+        }
+    }
     fn close(&mut self) -> Result<(), acpi::Error> {
         self.context().supplier.close_admission();
         if self.context().supplier.consumers() != 0 {

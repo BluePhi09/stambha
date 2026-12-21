@@ -352,3 +352,18 @@ fn a_query_that_holds_the_boot_processor_is_named_up_to_a_bound() {
     let line = held_line(0x0b, 1_001, 1_000);
     assert!(line.contains("_Q0B held the boot processor 1001 ms, 1000 ms of them in AML's Sleep"));
 }
+
+#[test]
+fn a_processors_notification_does_not_refresh_the_power_objects() {
+    let processors = [String::from("\\_PR_.CP00"), String::from("\\_PR_.CP01")];
+    // Coreboot's PNOT notifies each processor when _PSR is read.
+    assert!(!may_change_power(Some("\\_PR_.CP00"), &processors));
+    assert!(!may_change_power(Some("\\_PR_.CP01"), &processors));
+    // A battery, the AC adapter, the lid and an unnamed object still do.
+    for path in ["\\_SB_.EC__.BAT0", "\\_SB_.EC__.AC__", "\\_SB_.LID_"] {
+        assert!(may_change_power(Some(path), &processors), "{path}");
+    }
+    assert!(may_change_power(None, &processors));
+    // Where the processors cannot be read, every notification does.
+    assert!(may_change_power(Some("\\_PR_.CP00"), &[]));
+}

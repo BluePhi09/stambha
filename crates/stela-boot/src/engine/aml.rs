@@ -336,18 +336,22 @@ impl Provider {
             // Runtime AMD AML (`\_SB.ALIB`, e.g. from `AC0._PSR`) uses the AMD
             // Root Complex Host Bridge (`00:00.0`) SMN indirect registers
             // `0xA0`/`0xA4` to notify SMU of AC/DC state. Admit only that exact
-            // verified pair; refuse every other post-census ECAM write.
-            if ecam_memory::write(
-                &self.ecam,
-                physical,
-                bytes,
-                value,
-                |address, offset, width, piece| {
-                    pci.write_amd_root_smn(address, offset, width, piece)
-                        .map_err(|error| (address, offset, error))
-                },
-            )
-            .is_ok()
+            // verified pair, in one 32-bit access, once the census is taken: a
+            // 64-bit one at `0xA4` would write its first half and then be
+            // refused. Refuse every other ECAM write.
+            if bytes == 4
+                && !pci.before_census()
+                && ecam_memory::write(
+                    &self.ecam,
+                    physical,
+                    bytes,
+                    value,
+                    |address, offset, width, piece| {
+                        pci.write_amd_root_smn(address, offset, width, piece)
+                            .map_err(|error| (address, offset, error))
+                    },
+                )
+                .is_ok()
             {
                 return true;
             }
@@ -1796,13 +1800,8 @@ impl HostAcpi {
                     output::arguments(format_args!("HOST ACPI power button refused: {error:?}\n"));
                 }
                 self.attach_power_buttons();
-                // A processor's notification (0x80 _PPC, 0x81 _CST, 0x82
-                // _TPC changed) is no power-source change. Coreboot's
-                // ThinkPad AML notifies every processor 0x81 from AC._PSR
-                // (PNOT), so refreshing the power objects on it read _PSR
-                // again, which notified again: a full battery and AC
-                // refresh (~285 ms of EC reads on a T480) after every guest
-                // slice, which starved the boot PE.
+                // Their notifications are no power-source change
+                // (`may_change_power`).
                 let processors: Vec<String> = self
                     .session
                     .processors()
@@ -1814,10 +1813,10 @@ impl HostAcpi {
                     })
                     .unwrap_or_default();
                 match self.session.notify_all(move |path, value| {
-                    if !path
-                        .as_deref()
-                        .is_some_and(|path| processors.iter().any(|cpu| cpu == path))
-                    {
+                    if stela_boot_core::acpi_hardware::may_change_power(
+                        path.as_deref(),
+                        &processors,
+                    ) {
                         POWER_CHANGED.store(true, Ordering::Release);
                     }
                     if stela_drivers::probe::backlight::switches(value) {

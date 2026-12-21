@@ -531,5 +531,17 @@ impl EcGovernor {
     }
 }
 
+/// Whether an ACPI notification for the object at `path` may mean a power
+/// source changed, so the battery, AC adapter and lid are read again. One
+/// for one of the `processors` the namespace declares (0x80 _PPC, 0x81
+/// _CST, 0x82 _TPC changed) does not. Coreboot's ThinkPad AML notifies every
+/// processor 0x81 from AC._PSR (PNOT), so refreshing the power objects on it
+/// read _PSR again, which notified again: a full battery and AC refresh
+/// (~285 ms of EC reads on a T480) after every guest slice, which starved
+/// the boot PE.
+pub fn may_change_power(path: Option<&str>, processors: &[String]) -> bool {
+    path.is_none_or(|path| !processors.iter().any(|cpu| cpu == path))
+}
+
 #[cfg(test)]
 mod tests;

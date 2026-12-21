@@ -116,10 +116,11 @@ pub fn interfaces(configuration: &[u8]) -> Vec<Interface> {
                         && let Some(endpoint) = interface.endpoints.last_mut()
                     {
                         let mut bytes_per_interval = u16::from_le_bytes([d[4], d[5]]);
-                        // Linux usb_parse_ss_endpoint_companion (drivers/usb/core/config.c,
-                        // v6.18 lines 194-210): an interrupt endpoint's wBytesPerInterval above
-                        // its burst, or an interrupt IN's below one packet (the AX88179A's 0),
-                        // becomes the burst maximum, so the class configuration stays usable.
+                        // Linux usb_parse_ss_endpoint_companion (drivers/usb/core/config.c in
+                        // mainline as of 2026-12; v6.18 lowers only the first kind): an interrupt
+                        // endpoint's wBytesPerInterval above its burst, or an interrupt IN's below
+                        // one packet (the AX88179A's 0), becomes the burst maximum, so the class
+                        // configuration stays usable.
                         let packet = endpoint.max_packet & 0x7ff;
                         let burst_maximum = u32::from(packet) * (u32::from(d[2]) + 1);
                         if endpoint.kind() == 3

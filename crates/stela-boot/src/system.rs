@@ -423,7 +423,7 @@ fn inputs(options: &[u8], mut volume: FileSystem) -> Result<Inputs> {
     #[cfg(feature = "nvk")]
     if files.len() < MAX_FILES
         && !system.core_trial
-        && let Some(store) = crate::engine::pipelines::read()
+        && let Some(store) = crate::engine::pipelines::read(system.store_esp)
     {
         files.push((String::from(crate::engine::pipelines::FILE), store));
     }
@@ -725,12 +725,14 @@ pub(crate) fn boot(
 /// the boot. Rewriting its pack needs the storage drivers. With
 /// `background` (`--pack-preload`, on unless `off`) a pack read on demand
 /// also gets the memory its budget leaves, to be read into once macOS runs.
+/// With `store_esp` (`--store-esp`) the volume may be an EFI system partition.
 fn translation_store(
     mut files: BundleFiles,
     mut storage: Option<stela_drivers::Handoff>,
     cores: usize,
     pending: u64,
     background: bool,
+    store_esp: bool,
 ) -> (BundleFiles, Option<stela_drivers::Handoff>) {
     use crate::engine::translations::PackRead;
     crate::status::begin("Opening the translation cache");
@@ -739,7 +741,7 @@ fn translation_store(
     let free = free_ram().map_or(0, |free| free.saturating_sub(pending));
     let budget =
         stela_boot_core::host_memory::pack_budget(free, cores, cores, crate::storage::gpu_plan());
-    let Some(store) = crate::engine::translations::read(budget, background) else {
+    let Some(store) = crate::engine::translations::read(budget, background, store_esp) else {
         crate::status::done("none on this USB");
         return (files, storage);
     };
@@ -904,7 +906,14 @@ fn load(
         ));
         (bundle, storage)
     } else {
-        translation_store(bundle, storage, cores, image_bytes, system.pack_preload())
+        translation_store(
+            bundle,
+            storage,
+            cores,
+            image_bytes,
+            system.pack_preload(),
+            system.store_esp,
+        )
     };
     crate::status::begin("Setting up Stambha's memory");
     let mut image = memory::prepare_image(&snapshot)?;
