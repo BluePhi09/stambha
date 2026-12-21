@@ -268,8 +268,15 @@ const MAX_COMMAND_BYTES: usize = 8 * 1024 * 1024;
 /// and reset at 60: macOS panicked first. Aborted at 10 s and reset by
 /// 15 s ([`ABORT_TIMEOUT_US`]), the commands run again on a revived
 /// controller well inside that time. A command of a healthy disk ends in
-/// milliseconds; a slow one the abort reaches is retried.
+/// milliseconds; a slow one the abort reaches is retried. A flush and a
+/// discard have [`LONG_COMMANDS`] times as long.
 const COMMAND_TIMEOUT_US: u64 = 10_000_000;
+/// A flush's and a discard's deadline over another command's: Linux's 30 s.
+/// A cheap SSD takes seconds to erase what one large discard names or to
+/// empty its cache, and answers when done; reset at 15 s it would only
+/// begin again. A disk that stopped answering is found by the reads and
+/// writes beside them, whose reset runs these again too.
+const LONG_COMMANDS: u64 = 3;
 /// How long an aborted I/O command waits for its Abort to end it before the
 /// controller is reset, as Linux's second `nvme_timeout`: an abort the
 /// controller answers comes back in microseconds.

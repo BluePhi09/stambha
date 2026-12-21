@@ -3932,6 +3932,10 @@ fn start_devices(
                 host_acpi,
                 mmio,
             );
+            // Whether the PC runs on its battery, which the choice of the
+            // Intel driver reads (`intel_driver::kept_on_battery`).
+            #[cfg(feature = "intel")]
+            let on_battery = power.ac.as_ref().and_then(|ac| ac.online()) == Some(false);
             if let Some(acpi) = host_acpi {
                 acpi.retain_power(power);
             }
@@ -3993,12 +3997,14 @@ fn start_devices(
                 // `--intel-gpu-driver xe`: before the census, so every
                 // choice of a stack, the claim's among them, sees it. A start
                 // after one whose i915 probe never finished has xe drive the
-                // GPU too, as Linux binds xe where i915's probe fails, unless
-                // `--intel-gpu-driver` names a driver.
+                // GPU too, as Linux binds xe where i915's probe fails, and
+                // keeps it while on battery, unless `--intel-gpu-driver`
+                // names a driver.
                 let choice = options.intel_gpu_driver();
-                let hung = crate::stop_record::from_previous_boot(
-                    stela_boot_core::intel_driver::hung_i915_probe,
-                );
+                let hung = crate::stop_record::from_previous_boot(|previous| {
+                    use stela_boot_core::intel_driver::{hung_i915_probe, kept_on_battery};
+                    hung_i915_probe(previous).or_else(|| kept_on_battery(previous, on_battery))
+                });
                 if let Some(hung) = &hung {
                     output::arguments(format_args!(
                         "{}",

@@ -1197,7 +1197,7 @@ fn taking_a_ready_result_leaves_live_deadlines_to_their_poll() {
         controller.advance();
         controller.clock
     };
-    crate::test_clock::advance(clock, 1000);
+    crate::test_clock::advance(clock, 1000 * LONG_COMMANDS);
 
     assert_eq!(disk.finish(done), Some(Ok(None)));
     assert!(disk.controller.borrow().aborts.is_empty());
@@ -1470,6 +1470,49 @@ fn a_disk_that_stops_answering_is_reset_well_before_macos_gives_up() {
     }
 }
 
+/// One large discard on a cheap SSD, or a flush of a full cache, may take
+/// longer than a read ever does: neither is aborted before Linux's 30 s,
+/// where a write beside them still is at 10 s.
+#[test]
+fn a_slow_discard_or_flush_keeps_thirty_seconds_and_a_write_ten() {
+    let _clock = crate::test_clock::virtualize();
+    for command in [
+        Command::Flush,
+        Command::Discard {
+            extents: vec![crate::block::Extent {
+                lba: 0,
+                blocks: 1024,
+            }],
+        },
+    ] {
+        let mut fixture = Fixture::new();
+        let disk = &mut fixture.disk;
+        disk.controller.borrow_mut().command_timeout_us = COMMAND_TIMEOUT_US;
+        let clock = disk.controller.borrow().clock;
+        let slow = disk.start(command).unwrap();
+        crate::test_clock::advance(clock, 30_000_000 - 1);
+        assert_eq!(disk.finish(slow), None);
+        assert!(disk.controller.borrow().aborts.is_empty(), "not yet due");
+        crate::test_clock::advance(clock, 1);
+        assert_eq!(disk.finish(slow), None);
+        assert_eq!(disk.controller.borrow().aborts.len(), 1);
+    }
+    let mut fixture = Fixture::new();
+    let disk = &mut fixture.disk;
+    disk.controller.borrow_mut().command_timeout_us = COMMAND_TIMEOUT_US;
+    let clock = disk.controller.borrow().clock;
+    let write = disk
+        .start(Command::Write {
+            lba: 0,
+            data: vec![0; 512],
+            fua: false,
+        })
+        .unwrap();
+    crate::test_clock::advance(clock, COMMAND_TIMEOUT_US);
+    assert_eq!(disk.finish(write), None);
+    assert_eq!(disk.controller.borrow().aborts.len(), 1);
+}
+
 /// Every kind of recovery note comes back from its two words with its
 /// fields, extremes included; an unwritten slot is no note.
 #[test]
@@ -1557,7 +1600,10 @@ fn due_retries_publish_before_expired_commands_abort_in_tag_order() {
         Tag::Delayed { .. }
     ));
 
-    crate::test_clock::advance(controller.clock, controller.command_timeout_us);
+    crate::test_clock::advance(
+        controller.clock,
+        controller.command_timeout_us * LONG_COMMANDS,
+    );
     post(&mut controller, ready_id, 0x82);
     controller.advance();
     let retry_id = running_id(&controller, ready);

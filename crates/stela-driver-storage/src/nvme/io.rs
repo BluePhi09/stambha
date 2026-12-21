@@ -491,10 +491,11 @@ impl Controller {
     ) {
         // A command whose deadline cannot be kept is not sent; the deadline
         // runs from its doorbell.
-        let published = self.deadline(self.command_timeout_us).and_then(|_| {
+        let timeout = self.timeout_us(&command);
+        let published = self.deadline(timeout).and_then(|_| {
             let words = self.io_command(tag, namespace, block, &command)?;
             let id = self.publish_with(true, words, Data::Tag(tag), ring)?;
-            Ok((id, self.deadline(self.command_timeout_us)?))
+            Ok((id, self.deadline(timeout)?))
         });
         self.tags[tag] = match published {
             Ok((id, deadline)) => Tag::Running {
@@ -836,6 +837,19 @@ impl Controller {
         self.clock
             .try_deadline(us)
             .map_err(|_| BlockError::Unsupported("NVMe requires a representable deadline"))
+    }
+
+    /// An I/O command's first deadline from its doorbell
+    /// ([`COMMAND_TIMEOUT_US`], [`LONG_COMMANDS`]).
+    fn timeout_us(&self, command: &Command) -> u64 {
+        match command {
+            Command::Flush | Command::Discard { .. } => {
+                self.command_timeout_us.saturating_mul(LONG_COMMANDS)
+            }
+            Command::Read { .. } | Command::Write { .. } | Command::WriteZeroes { .. } => {
+                self.command_timeout_us
+            }
+        }
     }
 
     /// Linux `nvme_timeout` for an I/O command's first deadline: abort it

@@ -1353,6 +1353,9 @@ pub struct Devices {
     pub platform_unsupported: Vec<(String, &'static str)>,
     /// ECAM windows that were not mapped, and so not scanned.
     pub unmapped: Vec<EcamWindow>,
+    /// The Intel VMD hosts behind which a disk may lie that did not start:
+    /// the host itself failed, or an NVMe controller behind it.
+    pub vmd_refused: Vec<Address>,
     /// Whether the mount supplied [`NativeServices`]. Drivers that attach
     /// through owned mappings, requester DMA domains or the ACPI namespace
     /// need them.
@@ -2849,6 +2852,17 @@ pub unsafe fn probe_observed(
                 if attached.is_err() {
                     start.quiesce(&mut function);
                 }
+                if let Ok(device) = &attached
+                    && let Some(error) = &device.link_power_failed
+                {
+                    devices.warnings.push((
+                        address,
+                        Warning::Text(alloc::format!(
+                            "igc: the PCIe link's power saving could not be turned off \
+                             ({error}); started with it as it is, as Linux does"
+                        )),
+                    ));
+                }
                 attach_link!(attached, Adapter::Igc);
             } else if net::e1000e::matches(&function) {
                 let minimum = minimum_for_function!().clone();
@@ -2858,6 +2872,17 @@ pub unsafe fn probe_observed(
                     unsafe { E1000e::new(&mut function, &network_handoff, dma, minimum.clone()) };
                 if attached.is_err() {
                     start.quiesce(&mut function);
+                }
+                if let Ok(device) = &attached
+                    && let Some(error) = &device.link_power_failed
+                {
+                    devices.warnings.push((
+                        address,
+                        Warning::Text(alloc::format!(
+                            "e1000e: the PCIe link's power saving could not be turned off \
+                             ({error}); started with it as it is, as Linux does"
+                        )),
+                    ));
                 }
                 attach_link!(attached, Adapter::E1000e);
             } else if pch::matches(&function) {
@@ -3726,6 +3751,9 @@ unsafe fn attach_native(
                         let attached = match attached {
                             Ok(attached) => attached,
                             Err(error) => {
+                                if !devices.vmd_refused.contains(&address) {
+                                    devices.vmd_refused.push(address);
+                                }
                                 devices.device_failures.push((location, error));
                                 continue;
                             }
@@ -3753,6 +3781,7 @@ unsafe fn attach_native(
                     devices.owners.push(found.owner);
                 }
                 Err((error, kept)) => {
+                    devices.vmd_refused.push(address);
                     devices.failures.push((address, error));
                     devices.owners.extend(kept);
                 }

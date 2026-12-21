@@ -183,6 +183,10 @@ pub struct Igc {
     pub phy_identity: u32,
     /// Whether MSI-X vector 0 sends the handoff's completion signal.
     signalled: bool,
+    /// Why the link's power saving could not be turned off before the start,
+    /// if it could not: Linux does not look at the answer either, so the adapter starts
+    /// with it as it is.
+    pub link_power_failed: Option<BlockError>,
     /// A reset under way after a transmit hang; the rings are untouched
     /// until it ends.
     recovery: Option<Recovery>,
@@ -220,11 +224,14 @@ impl Igc {
                 "not an Intel I225/I226 copper candidate",
             ));
         }
-        prepare_link(function.device, || {
+        // Linux's igc ignores `pci_disable_link_state`'s answer: a link whose
+        // power saving could not be changed is no reason to have no network.
+        let link_power_failed = prepare_link(function.device, || {
             // SAFETY: the caller grants exclusive segment/ASPM ownership;
             // apply the erratum before BAR probing, decode or bus mastering.
             unsafe { pci::disable_aspm_l1_2_link(function, handoff) }
-        })?;
+        })
+        .err();
         function.power_up(clock.minimum())?;
         let bars = function.bars()?;
         let device = registers(handoff, bars[0], 0, REGISTER_BYTES)?;
@@ -268,6 +275,7 @@ impl Igc {
             location: format!("{}", function.address),
             phy_identity,
             signalled,
+            link_power_failed,
             recovery: None,
         };
         net.start_receive()?;
@@ -779,6 +787,7 @@ mod tests {
                 location: "model".into(),
                 phy_identity: 0x67c9dc01,
                 signalled: false,
+                link_power_failed: None,
                 recovery: None,
             };
             net.start_receive().unwrap();
@@ -950,7 +959,7 @@ mod tests {
     }
 
     #[test]
-    fn source_exact_i226_link_erratum_runs_before_attachment_and_propagates_failure() {
+    fn source_exact_i226_link_erratum_runs_on_its_devices_alone_and_says_its_failure() {
         use core::cell::Cell;
         for device in DEVICES {
             let called = Cell::new(false);

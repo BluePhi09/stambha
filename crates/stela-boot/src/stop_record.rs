@@ -151,13 +151,13 @@ pub(crate) fn running() -> Option<Running> {
     Running::decode(&value)
 }
 
-/// The newest lines of the boot just before this one in this USB's log,
-/// from its marker on where they reach it, which [`tell_unfinished`] keeps.
+/// The lines in this USB's log of the last boot on this PC that got past the
+/// menu (`running_record::last_run`), which [`tell_unfinished`] keeps.
 static PREVIOUS_BOOT: output::Global<Option<String>> =
     output::Global(core::cell::RefCell::new(None));
 
-/// What `decide` finds in the newest lines of the boot just before this
-/// one (`None` without them): a fallback a step takes after a failure that
+/// What `decide` finds in the lines of the last boot on this PC that got
+/// past the menu (`None` without them): a fallback a step takes after a failure that
 /// boot shows, such as an Intel GPU's hung i915 probe
 /// (`intel_driver::hung_i915_probe`) or an NVMe disk that fell off PCIe
 /// (`nvme_power::fell_off`).
@@ -199,15 +199,13 @@ pub(crate) fn tell_unfinished(log: [u8; 16], carried: Option<u64>) {
     );
     SERVICE.store(service as u8, Ordering::Relaxed);
     FLAGS.store(flags, Ordering::Relaxed);
-    // The newest lines of the boot just before this one, for the fallbacks
+    // The lines of the last boot that got past the menu, for the fallbacks
     // a later step decides from them ([`from_previous_boot`]).
-    if running.log == log && running.boot.checked_add(1) == Some(boot()) {
-        let text = String::from_utf8_lossy(&newest);
-        let previous =
-            stela_contracts::log_names::last_boot_marker(&text).map_or(&text[..], |at| &text[at..]);
-        if let Ok(mut kept) = PREVIOUS_BOOT.0.try_borrow_mut() {
-            *kept = Some(String::from(previous));
-        }
+    let text = String::from_utf8_lossy(&newest);
+    if let Some(previous) = running_record::last_run(&running, boot(), &log, &text)
+        && let Ok(mut kept) = PREVIOUS_BOOT.0.try_borrow_mut()
+    {
+        *kept = Some(String::from(previous));
     }
     let Some(found) = running_record::unfinished(&running, boot(), &log, carried, &newest) else {
         return;
@@ -265,8 +263,8 @@ pub(crate) fn mark_running(log: Option<[u8; 16]>) {
              says so if this boot ends without a stop\n"
         )),
         Some(why) => output::arguments(format_args!(
-            "BOOT RUNNING RECORD not written: {why}; if this boot ends without a stop, the \
-             next start does not say so\n"
+            "{}: {why}; if this boot ends without a stop, the next start does not say so\n",
+            running_record::NOT_WRITTEN
         )),
     }
 }
