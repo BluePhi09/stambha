@@ -369,7 +369,10 @@ impl<'a, B: CommandIo> Engine<'a, B> {
             // Linux's HCI core acts on events that are not the setup's own
             // and never fails the setup for one: a controller its last owner
             // left scanning still reports what it hears.
-            if matches!(event[0], command::COMMAND_COMPLETE | command::COMMAND_STATUS) {
+            if matches!(
+                event[0],
+                command::COMMAND_COMPLETE | command::COMMAND_STATUS
+            ) {
                 self.events.push_back(event);
                 continue;
             }

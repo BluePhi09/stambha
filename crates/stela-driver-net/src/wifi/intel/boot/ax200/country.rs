@@ -438,8 +438,8 @@ impl<Q: BootIo, B: BiosIo, O: CountryIo> Ax200Country<'_, Q, B, O> {
                 // country was asked for and whatever the status says of it
                 // (PR #48; a 8086:a0f0 answers "IN" with "00"). The channels
                 // are then the firmware's world channels.
-                let world_fallback = profile.country == *b"00"
-                    && (requested != *b"00" || profile.status == ILLEGAL);
+                let world_fallback =
+                    profile.country == *b"00" && (requested != *b"00" || profile.status == ILLEGAL);
                 // The firmware kept the country it had, as an AX200 asked for
                 // the country it already reports does. Linux's
                 // `iwl_mvm_update_mcc` reads no status: the profile that came

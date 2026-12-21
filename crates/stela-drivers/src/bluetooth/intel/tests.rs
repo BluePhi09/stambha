@@ -386,8 +386,7 @@ fn a_running_controller_s_own_events_do_not_end_the_setup() {
     for step in &mut script.steps {
         if let Some(at) = step.events.iter().position(|(_, event)| event[0] == 0x0e) {
             let pipe = step.events[at].0;
-            step.events
-                .insert(at, (pipe, vec![0x3e, 4, 2, 0, 0, 0]));
+            step.events.insert(at, (pipe, vec![0x3e, 4, 2, 0, 0, 0]));
             step.events.insert(at, (pipe, complete(0x200c, &[0])));
         }
     }

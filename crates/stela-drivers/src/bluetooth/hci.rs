@@ -41,9 +41,7 @@ pub(crate) fn packet(opcode: u16, parameters: &[u8]) -> Result<Vec<u8>, &'static
 /// Whether `event` is the whole answer to a command other than `opcode`.
 pub(crate) fn answers_another(event: &[u8], opcode: u16) -> bool {
     let answered = match event {
-        [COMMAND_COMPLETE, length, _, low, high, ..]
-            if event.len() == usize::from(*length) + 2 =>
-        {
+        [COMMAND_COMPLETE, length, _, low, high, ..] if event.len() == usize::from(*length) + 2 => {
             u16::from_le_bytes([*low, *high])
         }
         [COMMAND_STATUS, 4, _, _, low, high] => u16::from_le_bytes([*low, *high]),
