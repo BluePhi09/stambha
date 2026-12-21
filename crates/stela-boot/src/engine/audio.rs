@@ -19,6 +19,7 @@
 use super::{output, parallel, storage::RestoreRoot};
 use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use core::{
+    mem::ManuallyDrop,
     ptr,
     sync::atomic::{AtomicPtr, AtomicUsize, Ordering},
 };
@@ -113,7 +114,7 @@ pub(super) fn start_usb_output(functions: &mut Vec<UsbAudio>, root: u64) -> bool
         let location = format!("function {index} interface {interface}");
         index += 1;
         let device = RootedUsb {
-            device,
+            device: ManuallyDrop::new(device),
             root,
             // The device start runs in the root already.
             direct: true,
@@ -144,9 +145,10 @@ pub(super) fn start_usb_output(functions: &mut Vec<UsbAudio>, root: u64) -> bool
 /// A USB audio function reached through the loader's root `root`, as its
 /// controller's registers and DMA are: each call enters it, and answers
 /// `None` when another processor holds the host drivers. `direct` calls it
-/// as it is, for the device start, which runs in the root.
+/// as it is, for the device start, which runs in the root. Dropping it
+/// stops the function there too ([`Drop`]).
 struct RootedUsb {
-    device: UsbAudio,
+    device: ManuallyDrop<UsbAudio>,
     root: u64,
     direct: bool,
 }
@@ -160,6 +162,33 @@ impl RootedUsb {
         // controller's registers and DMA pages for the whole run.
         let _root = unsafe { RestoreRoot::try_enter(self.root) }?;
         Some(f(&mut self.device))
+    }
+}
+
+/// How long a failed function's drop waits for the host drivers' lock, in
+/// microseconds.
+const DROP_WAIT_MICROS: u64 = 1_000;
+
+impl Drop for RootedUsb {
+    /// The router drops a function that failed, such as an unplugged one,
+    /// in a service turn's own root. Its drop stops it once more, on its
+    /// controller, so the loader's root is entered for it. One whose lock
+    /// stays busy past [`DROP_WAIT_MICROS`] is kept for the boot as it is:
+    /// its stream runs dry, and its DMA memory is never given back anyway.
+    fn drop(&mut self) {
+        let root = if self.direct {
+            None
+        } else {
+            // SAFETY: as in `call`.
+            let entered = unsafe { RestoreRoot::enter_within(self.root, DROP_WAIT_MICROS) };
+            if entered.is_none() {
+                return;
+            }
+            entered
+        };
+        // SAFETY: dropped once, here, and not used after.
+        unsafe { ManuallyDrop::drop(&mut self.device) };
+        drop(root);
     }
 }
 
