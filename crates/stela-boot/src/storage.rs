@@ -65,8 +65,8 @@ static EARLY_DMA_PAGES: core::sync::atomic::AtomicUsize = core::sync::atomic::At
 /// Hold the PCI devices' DMA pool below 4 GiB at the start, before the heap
 /// and the firmware bundle (over 100 MB) are allocated: on an Insyde laptop
 /// (Acer Nitro ANV15-51) the firmware had no 16 MiB below 4 GiB left by the
-/// time the PCI devices were found. [`discover`] gives the hold back to the
-/// firmware and takes it again only when its own request finds no room.
+/// time the PCI devices were found. [`discover`] makes the hold the pool
+/// where its own request finds no room, and else gives it back.
 /// Runs before the heap exists: nothing here allocates.
 pub fn hold_dma_early() {
     for pages in [DMA_PAGES, DMA_PAGES_LEAST] {
@@ -91,14 +91,21 @@ pub fn hold_dma_early() {
     ));
 }
 
+/// Take the [`hold_dma_early`] pages, once: their address, below 4 GiB, and
+/// how many, the caller's from here on; `None` when nothing is held.
+fn take_early_dma() -> Option<(u64, usize)> {
+    let pages = EARLY_DMA_PAGES.swap(0, core::sync::atomic::Ordering::Relaxed);
+    let physical = EARLY_DMA.swap(0, core::sync::atomic::Ordering::Relaxed);
+    (physical != 0 && pages != 0).then_some((physical, pages))
+}
+
 /// Give the [`hold_dma_early`] pages back to the firmware, once: the pages
 /// it gave back, or `None` when nothing was held.
 pub(crate) fn release_early_dma() -> Option<usize> {
-    let pages = EARLY_DMA_PAGES.swap(0, core::sync::atomic::Ordering::Relaxed);
-    let physical = EARLY_DMA.swap(0, core::sync::atomic::Ordering::Relaxed);
-    let held = core::ptr::NonNull::new(physical as *mut u8).filter(|_| pages != 0)?;
+    let (physical, pages) = take_early_dma()?;
+    let held = core::ptr::NonNull::new(physical as *mut u8)?;
     // SAFETY: exactly the pages `hold_dma_early` allocated, untouched, and
-    // given back once (the swaps above clear the hold).
+    // given back once (the take above clears the hold).
     match unsafe { boot::free_pages(held, pages) } {
         Ok(()) => Some(pages),
         Err(error) => {
@@ -915,30 +922,25 @@ fn discover_sizing(nvme: bool) -> Result<Handoff> {
     let first = sizes
         .into_iter()
         .find_map(|pages| allocate(pages).ok().map(|dma| (dma, pages)));
-    // The pages held at the start go back either way: unused when this
-    // request found room, and the room it needs when it did not.
-    let released = release_early_dma();
-    let (dma, pages) = match (first, released) {
-        (Some(found), _) => found,
-        (None, Some(held)) => {
-            let found = sizes
-                .into_iter()
-                .find_map(|pages| allocate(pages).ok().map(|dma| (dma, pages)));
-            if let Some((dma, pages)) = found {
-                output::arguments(format_args!(
-                    "PCI DMA FALLBACK: the firmware had no room below 4 GiB at this step; the {} KiB held since the start gives the pool {} KiB at {dma:#x}\n",
-                    held * crate::paging::PAGE / 1024,
-                    pages * crate::paging::PAGE / 1024
-                ));
-            }
-            found.ok_or_else(|| {
-                report_low_memory();
-                refuse!("firmware has no DMA pages below 4 GiB")
-            })?
+    let (dma, pages) = match first {
+        // The pages held at the start go back unused.
+        Some(found) => {
+            release_early_dma();
+            found
         }
-        (None, None) => {
-            report_low_memory();
-            return Err(refuse!("firmware has no DMA pages below 4 GiB"));
+        // They are the pool themselves, the same kind of pages this request
+        // asks for: given back and asked for again, the firmware could take
+        // them in between.
+        None => {
+            let Some((dma, pages)) = take_early_dma() else {
+                report_low_memory();
+                return Err(refuse!("firmware has no DMA pages below 4 GiB"));
+            };
+            output::arguments(format_args!(
+                "PCI DMA FALLBACK: the firmware had no room below 4 GiB at this step; the {} KiB held since the start at {dma:#x} are the pool\n",
+                pages * crate::paging::PAGE / 1024
+            ));
+            (dma, pages)
         }
     };
     let mut mapped: Vec<_> = ecam.iter().map(|window| window.range()).collect();
