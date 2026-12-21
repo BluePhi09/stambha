@@ -25,11 +25,35 @@ pub enum CodecSetup {
     Standard,
 }
 
+/// The coefficients of `common` that kept another value than the one
+/// written, for the log.
+fn kept(
+    f: &mut core::fmt::Formatter<'_>,
+    common: &super::RealtekCommonReport,
+) -> core::fmt::Result {
+    for change in &common.coefficients {
+        if change.observed != change.current {
+            write!(
+                f,
+                ", coefficient {:#04x} wrote {:#06x} read {:#06x}, gone on past as Linux does",
+                change.index, change.current, change.observed
+            )?;
+        }
+    }
+    Ok(())
+}
+
 impl core::fmt::Display for CodecSetup {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::Realtek(report) => write!(f, "Realtek {:?} ({:?})", report.family, report.oem),
-            Self::Alc269(report) => write!(f, "Realtek ALC269 {:?}", report.variant),
+            Self::Realtek(report) => {
+                write!(f, "Realtek {:?} ({:?})", report.family, report.oem)?;
+                kept(f, &report.common)
+            }
+            Self::Alc269(report) => {
+                write!(f, "Realtek ALC269 {:?}", report.variant)?;
+                kept(f, &report.common)
+            }
             Self::Alc256(report) => {
                 let jack = match report.headphone_sense {
                     Some(sense) if sense.present => "plugged in",
@@ -52,7 +76,7 @@ impl core::fmt::Display for CodecSetup {
                 for pin in &report.eapd_pins {
                     write!(f, " {pin:#04x}")?;
                 }
-                Ok(())
+                kept(f, &report.common)
             }
             Self::Cirrus(report) => write!(f, "Cirrus {:?}", report.profile),
             Self::Conexant(_) => f.write_str("Conexant"),
