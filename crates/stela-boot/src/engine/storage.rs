@@ -2192,6 +2192,12 @@ pub unsafe fn open(
                 targets.first().copied(),
                 early_log || log.is_some(),
             );
+            // Not for a check that ended or a disk that refused the plan.
+            let missing = format!("{refusal}").contains(&format!("{}", LocateError::NoDisk));
+            let refusal = match missing {
+                true => with_vmd_advice(refusal, &devices),
+                false => refusal,
+            };
             return Err(Refused { refusal, log });
         }
     };
@@ -2454,11 +2460,19 @@ pub unsafe fn open(
             }
             Err((at, error)) => {
                 let role = role_of(at, targets.len(), medium.is_some(), preboot.is_some());
+                let missing = matches!(
+                    (&named[at], &error),
+                    (Named::Disk(_), storage::StorageError::NoDisk { .. })
+                );
                 let refusal = describe(&named[at], error);
                 // The USB's log, when its disk is here though a required
                 // partition is not, keeps this step's lines and the account.
                 let log = boot_log(&mut devices.disks);
                 let refusal = refuse!("{role}: {refusal}", role, %refusal);
+                let refusal = match missing {
+                    true => with_vmd_advice(refusal, &devices),
+                    false => refusal,
+                };
                 // Without it the stop that follows leaves these lines, its
                 // newest, in the PC's firmware (`stop_record`).
                 account(
@@ -2960,6 +2974,29 @@ fn account(
     for line in &lines {
         output::arguments(format_args!("HOST DISKS {line}\n"));
         crate::status::info(line);
+    }
+}
+
+/// What a person can do when Stambha could not start the Intel VMD host
+/// this PC's disks lie behind (elixirbuddy's Arrow Lake-HX laptop, whose
+/// disk was found once it was off). Windows' boot drivers are those of the
+/// setting it was installed with, and the change can make BitLocker ask for
+/// its key.
+const VMD_ADVICE: &str = "This PC's disks lie behind Intel VMD (also called RST or RAID), which \
+     Stambha could not start here. In the PC's BIOS setup, turn VMD or RAID off, so that the \
+     disks run as AHCI or NVMe, and start again. Careful: a Windows that was installed with it \
+     on may not start until you turn it back on, and may ask for its BitLocker recovery key, so \
+     have that key first";
+
+/// `refusal`, that this boot's disk is not found, with what a person can do
+/// about it where a VMD host that could hold it did not start.
+fn with_vmd_advice(
+    refusal: crate::Refusal,
+    devices: &stela_drivers::probe::Devices,
+) -> crate::Refusal {
+    match devices.vmd_refused.is_empty() {
+        true => refusal,
+        false => refuse!("{refusal}. {advice}", %refusal, advice = VMD_ADVICE),
     }
 }
 

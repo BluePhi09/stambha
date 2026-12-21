@@ -1353,6 +1353,9 @@ pub struct Devices {
     pub platform_unsupported: Vec<(String, &'static str)>,
     /// ECAM windows that were not mapped, and so not scanned.
     pub unmapped: Vec<EcamWindow>,
+    /// The Intel VMD hosts behind which a disk may lie that did not start:
+    /// the host itself failed, or an NVMe controller behind it.
+    pub vmd_refused: Vec<Address>,
     /// Whether the mount supplied [`NativeServices`]. Drivers that attach
     /// through owned mappings, requester DMA domains or the ACPI namespace
     /// need them.
@@ -3744,6 +3747,9 @@ unsafe fn attach_native(
                         let attached = match attached {
                             Ok(attached) => attached,
                             Err(error) => {
+                                if !devices.vmd_refused.contains(&address) {
+                                    devices.vmd_refused.push(address);
+                                }
                                 devices.device_failures.push((location, error));
                                 continue;
                             }
@@ -3771,6 +3777,7 @@ unsafe fn attach_native(
                     devices.owners.push(found.owner);
                 }
                 Err((error, kept)) => {
+                    devices.vmd_refused.push(address);
                     devices.failures.push((address, error));
                     devices.owners.extend(kept);
                 }
