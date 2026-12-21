@@ -2208,7 +2208,15 @@ impl<D: Drm> Display<D> {
         // serves as a scaled picture's timing.
         let follow = match own {
             Some(mode) => Follow::Run(mode, None),
-            None => follow(&mut self.drm, connector, &found.modes, size, ran)?,
+            // One that scaled the picture before does so again with the same
+            // property: a laptop panel's on i915 and xe offers no "None",
+            // which [`follow`] asks for, and would stay dark.
+            None => match (self.heads[index].scaling, fit(&found.modes, size)) {
+                (Some(Scaling { property, .. }), Fit::Scaled(native)) => {
+                    Follow::Run(ran, Some(Scaling { property, native }))
+                }
+                _ => follow(&mut self.drm, connector, &found.modes, size, ran)?,
+            },
         };
         let role = match (index, &follow) {
             (0, Follow::Run(..)) => Role::Gives,

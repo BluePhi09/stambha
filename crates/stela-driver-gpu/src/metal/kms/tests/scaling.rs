@@ -382,6 +382,32 @@ fn a_refused_made_mode_fails_the_take_and_the_native_mode_can_follow() {
     assert_eq!(card.set.map(|(mode, _)| mode), Some(native));
 }
 
+/// A laptop panel on i915, whose scaling mode offers no "None", runs the
+/// smaller picture again when it is detected again.
+#[test]
+fn a_panel_that_always_scales_shows_the_smaller_picture_again_when_it_returns() {
+    let mut card = Card::new(vec![at(8, 6, PREFERRED, 60)]);
+    card.scaler = true;
+    card.always_scales = true;
+    let mut display =
+        Display::take_fitting(&mut card, Wanted::Size((4, 3)), &|_, _, _| true).unwrap();
+    assert_eq!(display.size(), (4, 3));
+    display.drm.connected = false;
+    let lost = Watched {
+        lost: 1,
+        ..Watched::default()
+    };
+    assert_eq!(display.watch(), lost);
+    display.drm.connected = true;
+    let restored = Watched {
+        restored: 1,
+        scaled: 1,
+        ..Watched::default()
+    };
+    assert_eq!(display.watch(), restored);
+    assert_eq!(display.scaled().count(), 1);
+}
+
 #[test]
 fn a_scaled_mode_keeps_the_native_timing_and_names_its_size() {
     let native = ModeInfo {
