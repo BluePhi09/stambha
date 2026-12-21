@@ -81,8 +81,9 @@ impl<I: BarIo> Control<I> {
     /// `remove` before every reboot and power-off: `__mt792x_mcu_drv_pmctrl`
     /// (the driver owns the chip), `mt792x_dma_cleanup` (WFDMA stopped, its
     /// logic reset) and `mt792x_wfsys_reset` (the WLAN subsystem, its
-    /// firmware with it, reset), so the next system finds the chip as a
-    /// cold start leaves it rather than with this boot's firmware running.
+    /// firmware with it, reset), so the next system does not find this
+    /// boot's firmware running. Whether that keeps an MT7922 from refusing
+    /// the next driver is not known.
     /// Each step is tried even when an earlier one failed, as `remove`
     /// ignores their results; the first failure is returned with what did
     /// run.

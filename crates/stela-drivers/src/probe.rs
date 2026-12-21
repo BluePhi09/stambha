@@ -1803,8 +1803,8 @@ impl Devices {
     }
 
     /// The MediaTek Wi-Fi functions whose chip refused the driver before
-    /// and after its WLAN subsystem reset, which a restart that kept the PC
-    /// powered leaves (`mediatek::attach::WARM_RESTART_REFUSAL`).
+    /// and after its WLAN subsystem resets
+    /// (`mediatek::attach::OWNERSHIP_REFUSAL`).
     pub fn wifi_ownership_refused(&self) -> impl Iterator<Item = Address> + '_ {
         use net::wifi::mediatek::{attach::AttachError, bootstrap, control};
         self.failures.iter().filter_map(|(address, error)| {
