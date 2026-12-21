@@ -146,6 +146,25 @@ impl Phase {
         }
     }
 
+    /// Shows `bytes` of a part under way beside the bytes handled so far;
+    /// [`Self::advance`] counts the part once it is whole.
+    pub(crate) fn within(&self, bytes: u64) {
+        if let Some(bar) = &self.bar {
+            let handled = self.handled.load(Ordering::Relaxed);
+            bar.set_position(self.shown(handled.saturating_add(bytes)));
+        }
+    }
+
+    /// Says after the step's name what it waits for, until none.
+    pub(crate) fn waits(&self, on: Option<&str>) {
+        if let Some(bar) = &self.bar {
+            bar.set_message(match on {
+                Some(on) => format!("{} · {on}", self.label),
+                None => self.label.clone(),
+            });
+        }
+    }
+
     /// Moves to `bytes` handled over all passes.
     pub(crate) fn position(&self, bytes: u64) {
         self.handled.store(bytes, Ordering::Relaxed);
