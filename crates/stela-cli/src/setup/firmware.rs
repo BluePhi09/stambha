@@ -368,9 +368,9 @@ fn download_from(
 /// up to [`RESUMES`] times. A source that is busy waits only within
 /// [`WAIT_BUDGET`]; past it, or after [`ATTEMPTS`] requests that bring
 /// nothing, the next source is asked at once. A host `sources` could not
-/// reach earlier in the run, or that sent nothing of a file, is asked last. Moving on prints one calm note
-/// per host and run; the error names the file and what each source
-/// answered.
+/// reach earlier in the run, or that sent nothing of a file, is asked last.
+/// Moving on prints one calm note per host and run; the error names the file
+/// and what each source answered.
 fn download_slice(
     client: &Client,
     sources: &Sources,
@@ -578,8 +578,9 @@ pub(super) fn prefetch_bundle(mount_image: &[u8], volume: Option<&Path>) -> Resu
 }
 
 /// [`prefetch_bundle`] of `files` into `cache` through `download`, which is
-/// given the progress line to show the file under way on; the files `on_stick` already holds by hash are not downloaded. Returns how
-/// many files were downloaded.
+/// given the progress line to show the file under way on; the files
+/// `on_stick` already holds by hash are not downloaded. Returns how many
+/// files were downloaded.
 fn prefetch(
     files: &[(&Artifact, &Artifact)],
     cache: &Path,
