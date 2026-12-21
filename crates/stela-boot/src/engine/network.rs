@@ -83,6 +83,19 @@ impl Links {
         carriers
     }
 
+    /// Poll the Wi-Fi adapters, whose keepers scan and join only then.
+    fn poll_wireless(&mut self) {
+        if !self.devices.iter().any(|device| device.wireless()) {
+            return;
+        }
+        let devices = &mut self.devices;
+        in_loader_root(self.root, || {
+            for device in devices.iter_mut().filter(|device| device.wireless()) {
+                device.carrier();
+            }
+        });
+    }
+
     /// Let the USB adapters that left the bus go ([`Adapter::gone`]).
     fn drop_gone(&mut self) {
         let devices = &mut self.devices;
@@ -694,6 +707,7 @@ impl HostNetwork {
         let mut carriers = links.carriers();
         let start = output::now();
         let (mut looked, mut tried, mut shown) = (start, start, u64::MAX);
+        let mut polled = start;
         loop {
             let waited = output::millis_since(start);
             if waited >= WAIT_MS {
@@ -720,6 +734,12 @@ impl HostNetwork {
                     link.location()
                 ));
                 links.devices.insert(0, link);
+            }
+            // A Wi-Fi network that comes back joins again only while its
+            // chip is polled steadily, not at each look.
+            if !open && output::millis_since(polled) >= network_link::keep_every_ms(true, false) {
+                polled = output::now();
+                links.poll_wireless();
             }
             if !open && output::millis_since(looked) >= WAIT_LOOK_MS {
                 looked = output::now();
