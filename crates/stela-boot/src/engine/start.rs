@@ -936,15 +936,19 @@ fn ask_balanced() {
 /// is chosen and before the other processors ask for their speed.
 fn balance_processors(options: &Options) {
     use core::sync::atomic::Ordering::Relaxed;
-    let decision = stela_boot_core::cpu_balance::decide(
-        options,
-        stela_boot_core::cpu_balance::Facts {
-            pm_profile: u8::try_from(PM_PROFILE.load(Relaxed)).ok(),
-            budget: Some(PACKAGE_BUDGET.load(Relaxed)).filter(|&budget| budget != 0),
-            integrated_i915: super::gpu::INTEGRATED_I915_DRAWS.load(Relaxed),
-        },
-    );
+    let facts = stela_boot_core::cpu_balance::Facts {
+        pm_profile: u8::try_from(PM_PROFILE.load(Relaxed)).ok(),
+        budget: Some(PACKAGE_BUDGET.load(Relaxed)).filter(|&budget| budget != 0),
+        integrated_i915: super::gpu::INTEGRATED_I915_DRAWS.load(Relaxed),
+    };
+    let decision = stela_boot_core::cpu_balance::decide(options, facts);
     output::arguments(format_args!("{}", decision.line()));
+    if stela_boot_core::host_performance::asks_by_hwp()
+        && stela_boot_core::cpu_balance::watches(options, facts)
+    {
+        stela_boot_core::cpu_balance::WATCHING.store(true, Relaxed);
+        output::arguments(format_args!("{}", stela_boot_core::cpu_balance::WATCH_LINE));
+    }
     if decision.on() && !stela_boot_core::host_performance::INTEL_BALANCED.load(Relaxed) {
         ask_balanced();
     }
