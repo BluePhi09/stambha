@@ -19,7 +19,10 @@ use crate::{
         BlockDevice, BlockError, Command, DiscardLimits, Features, Finished, Identity, Rotation,
         Transport, WriteZeroes, ascii,
     },
-    bus::{dma::DmaAllocator, pci::Function},
+    bus::{
+        dma::DmaAllocator,
+        pci::{ConfigError, Function, link_report::LinkEnd},
+    },
     registers,
 };
 use alloc::{boxed::Box, format, rc::Rc, vec::Vec};
@@ -31,6 +34,7 @@ pub mod owned;
 pub mod parts;
 mod quirks;
 mod recovery;
+mod silence;
 pub mod vmd;
 use core::{
     cell::RefCell,
@@ -38,6 +42,7 @@ use core::{
 };
 use owned::{Buffer, RegisterIo};
 pub use quirks::{Quirks, set_apst_off};
+pub use silence::Silence;
 use stela_driver_core::firmware::smbios::SystemIdentity;
 
 pub const CLASS: [u8; 3] = [0x01, 0x08, 0x02];
@@ -1023,7 +1028,12 @@ pub fn attach(
             | Quirks::for_platform(function.vendor, function.device, platform)
             | Quirks::for_boot(),
     };
-    start_after_stop(&mut controller, |_| {
+    // Both steps reach the function's configuration, one after the other.
+    let address = function.address;
+    let function = RefCell::new(function);
+    let link = || crate::bus::pci::link_report::read(function.borrow_mut().config());
+    let silence = start_after_stop(&mut controller, link, |_| {
+        let mut function = function.borrow_mut();
         function.enable_bus_master()?;
         let Some((message, msix, table)) = msix else {
             return Ok(false);
@@ -1037,7 +1047,9 @@ pub fn attach(
         })?;
         Ok(true)
     })?;
-    discover(controller, format!("{}", function.address), &mut { dma })
+    let mut attached = discover(controller, format!("{address}"), &mut { dma })?;
+    attached.silence = silence;
+    Ok(attached)
 }
 
 /// Stop the controller, then `enable_dma`, then start it with its admin
@@ -1046,14 +1058,27 @@ pub fn attach(
 /// firmware exits, until CSTS.RDY clears, so bus mastering (and the MSI-X
 /// message, whose answer says whether completions are signalled) comes
 /// only after. Linux enables bus mastering first; the owned path's
-/// lifecycle orders it the same way as this.
+/// lifecycle orders it the same way as this. A controller whose registers
+/// read all ones once it was told to stop is waited for while `link` says
+/// the function still answers in configuration space ([`silence::outlast`]),
+/// and is started only if it came back stopped.
 fn start_after_stop(
     controller: &mut Controller,
+    link: impl FnMut() -> Result<LinkEnd, ConfigError>,
     enable_dma: impl FnOnce(&Controller) -> Result<bool, BlockError>,
-) -> Result<(), BlockError> {
-    controller.stop()?;
+) -> Result<Option<Silence>, BlockError> {
+    let silence = match controller.stop() {
+        Err(error) if error == removed().at(DISABLE_WAIT) => {
+            Some(silence::outlast(controller, link)?)
+        }
+        stopped => {
+            stopped?;
+            None
+        }
+    };
     controller.signalled = enable_dma(controller)?;
-    controller.start_admin()
+    controller.start_admin()?;
+    Ok(silence)
 }
 
 /// Linux `nvme_wait_ready`'s bound for a ready timeout in 500 ms units:
@@ -1136,6 +1161,7 @@ fn discover(
         failures: Vec::new(),
         quirks: controller.quirks,
         sequential: None,
+        silence: None,
     };
     let scanned = namespaces.min(SEQUENTIAL_SCAN_LIMIT);
     let (candidates, sequential) = match listed {
@@ -1408,13 +1434,14 @@ impl core::fmt::Display for SequentialScan {
 }
 
 /// The namespaces of one controller, those it cannot serve, the quirks it
-/// runs with and the sequential scan that replaced a refused or garbage
-/// active namespace list.
+/// runs with, the sequential scan that replaced a refused or garbage active
+/// namespace list, and the silence after its stop that the start waited out.
 pub struct Attached {
     pub namespaces: Vec<Namespace>,
     pub failures: Vec<(u32, BlockError)>,
     pub quirks: Quirks,
     pub sequential: Option<SequentialScan>,
+    pub silence: Option<Silence>,
 }
 
 /// A namespace's size and its in-use LBA format.

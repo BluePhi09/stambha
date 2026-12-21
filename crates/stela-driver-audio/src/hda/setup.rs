@@ -25,6 +25,19 @@ pub enum CodecSetup {
     Standard,
 }
 
+impl CodecSetup {
+    /// Whether the codec's setup switches the pins' EAPD itself, as Linux's
+    /// Conexant and SigmaTel/IDT drivers do with `own_eapd_ctl`: a playback
+    /// route there leaves EAPD out (`eapd: None`), and one that names it is
+    /// refused as `InvalidPinControl`. Every other codec's route takes it.
+    pub fn owns_eapd(&self) -> bool {
+        matches!(
+            self,
+            Self::Conexant(_) | Self::ConexantHeadset(_) | Self::Sigmatel(_)
+        )
+    }
+}
+
 impl core::fmt::Display for CodecSetup {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
@@ -96,5 +109,18 @@ impl<R: Registers, T: Timer> Controller<R, T> {
         } else {
             Ok(CodecSetup::Standard)
         }
+    }
+
+    /// Turn on what `graph`'s codec keeps out of a playback route, once the
+    /// route is configured: a Conexant codec's EAPD pins, which with more
+    /// than two of them only Linux's `cx_auto_vmaster_hook` turns on (with
+    /// fewer, the setup already did and this writes the same value).
+    /// SigmaTel's setup turned its own on; no other codec is touched.
+    pub fn enable_codec_outputs(&mut self, graph: &CodecGraph) -> Result<(), Error> {
+        self.minimum_guard()?;
+        if self.manages_conexant_codec(graph.address) {
+            self.set_conexant_outputs_enabled(graph, true)?;
+        }
+        Ok(())
     }
 }

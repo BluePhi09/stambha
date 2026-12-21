@@ -692,7 +692,10 @@ fn bus_mastering_is_enabled_only_once_the_controller_stopped() {
             c.registers.read32(STATUS).unwrap(),
         )
     };
-    let started = start_after_stop(&mut c, |c| {
+    let answers = || -> Result<LinkEnd, ConfigError> {
+        panic!("a controller that answers had its link read")
+    };
+    let started = start_after_stop(&mut c, answers, |c| {
         seen = Some(observe(c));
         Ok(false)
     });
@@ -700,7 +703,7 @@ fn bus_mastering_is_enabled_only_once_the_controller_stopped() {
     assert_eq!(started, Err(BlockError::Timeout.at(DISABLE_WAIT)));
 
     c.registers.write32(STATUS, 0).unwrap();
-    let started = start_after_stop(&mut c, |c| {
+    let started = start_after_stop(&mut c, answers, |c| {
         seen = Some(observe(c));
         Ok(true)
     });
@@ -709,6 +712,119 @@ fn bus_mastering_is_enabled_only_once_the_controller_stopped() {
     assert_eq!(started, Err(BlockError::Timeout.at(ENABLE_WAIT)));
     assert_eq!(c.registers.read32(CONFIGURATION).unwrap() & ENABLE, ENABLE);
     assert!(c.signalled);
+}
+
+/// Start a controller whose registers read all ones once it is told to
+/// stop. At each look at its configuration space, `at` gets the
+/// microseconds since the start, may change the registers and gives the
+/// Vendor ID read. What the start gave, whether bus mastering was
+/// asked for, and how long it took.
+fn start_silent(
+    mut at: impl FnMut(&Mmio, u64) -> u16,
+) -> (Result<Option<Silence>, BlockError>, bool, u64) {
+    let _clock = crate::test_clock::virtualize();
+    let fixture = Fixture::new();
+    let mut c = fixture.disk.controller.borrow_mut();
+    let RegisterIo::Legacy(registers) = c.registers else {
+        panic!("the fixture's registers are plain memory");
+    };
+    c.clock = Clock {
+        ticks_per_microsecond: 1,
+    };
+    // MQES 15, CAP.TO one second, the NVM command set.
+    registers.write64(CAPABILITIES, 15 | 2 << 24 | 1 << 37);
+    registers.write32(CONFIGURATION, CONFIGURATION_VALUE);
+    registers.write32(STATUS, REMOVED);
+    let (clock, began) = (c.clock, Clock::ticks());
+    let mut mastered = false;
+    let link = || {
+        let vendor = at(&registers, clock.try_elapsed_us(began).unwrap());
+        Ok(LinkEnd {
+            vendor,
+            command: 0x402,
+            ..LinkEnd::default()
+        })
+    };
+    let started = start_after_stop(&mut c, link, |_| {
+        mastered = true;
+        Ok(false)
+    });
+    (started, mastered, clock.try_elapsed_us(began).unwrap())
+}
+
+/// Registers that read all ones after the stop, on a function that still
+/// answers in configuration space, are left alone for 2.3 s and then looked
+/// at; the controller is started once it reads stopped.
+#[test]
+fn a_silent_controller_that_answers_in_configuration_space_is_waited_for() {
+    let (started, mastered, took) = start_silent(|registers, now| {
+        if now >= 2_600_000 {
+            registers.write32(STATUS, 0);
+        }
+        0x1179
+    });
+    // It went on to the enable, which the fixture never answers.
+    assert_eq!(started, Err(BlockError::Timeout.at(ENABLE_WAIT)));
+    assert!(mastered);
+    assert!(took >= 2_600_000, "{took}");
+
+    // Back at once: still nothing reads CSTS before the delay ended.
+    let (_, mastered, took) = start_silent(|registers, _| {
+        registers.write32(STATUS, 0);
+        0x1179
+    });
+    assert!(mastered);
+    assert!(took >= quirks::READY_CHECK_DELAY_US, "{took}");
+}
+
+/// A function gone from configuration space too is given up at once, and
+/// one that stays silent at the ready timeout, neither with bus mastering;
+/// the error names the Vendor ID.
+#[test]
+fn a_controller_that_stays_silent_or_left_the_bus_is_never_started() {
+    let (started, mastered, took) = start_silent(|_, _| u16::MAX);
+    let error = format!("{}", started.unwrap_err());
+    assert!(error.starts_with(silence::GONE), "{error}");
+    assert!(error.contains(" vendor=0xffff"), "{error}");
+    assert!(!mastered);
+    assert!(took < 1_000_000, "{took}");
+
+    let (started, mastered, took) = start_silent(|_, _| 0x1179);
+    let error = format!("{}", started.unwrap_err());
+    assert!(error.starts_with(silence::STAYED_SILENT), "{error}");
+    assert!(
+        error.contains("CSTS=0xffffffff vendor=0x1179 command=0x402"),
+        "{error}"
+    );
+    assert!(!mastered);
+    assert!((3_300_000..4_000_000).contains(&took), "{took}");
+}
+
+/// Registers that answer again without a stopped controller behind them are
+/// not success: still ready, fatal, enabled again, or another CAP.
+#[test]
+fn a_controller_back_in_another_state_is_never_started() {
+    let changes: [fn(&Mmio); 4] = [
+        |registers| registers.write32(STATUS, READY),
+        |registers| registers.write32(STATUS, FATAL),
+        |registers| {
+            registers.write32(STATUS, 0);
+            registers.write32(CONFIGURATION, CONFIGURATION_VALUE);
+        },
+        |registers| {
+            registers.write32(STATUS, 0);
+            registers.write64(CAPABILITIES, 0);
+        },
+    ];
+    for change in changes {
+        let (started, mastered, _) = start_silent(|registers, _| {
+            change(registers);
+            0x1179
+        });
+        let error = format!("{}", started.unwrap_err());
+        assert!(error.starts_with(silence::STAYED_SILENT), "{error}");
+        assert!(!mastered);
+    }
 }
 
 #[test]

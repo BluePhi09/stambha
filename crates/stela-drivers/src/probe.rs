@@ -408,6 +408,9 @@ pub enum Warning {
     /// An NVMe controller's namespaces were scanned one ID at a time in
     /// place of its refused or garbage active namespace list.
     NvmeScan(nvme::SequentialScan),
+    /// An NVMe controller's registers read all ones after its stop, and it
+    /// came back and was started.
+    NvmeSilence(Box<nvme::Silence>),
 }
 
 impl fmt::Display for Warning {
@@ -434,6 +437,7 @@ impl fmt::Display for Warning {
             ),
             Self::NvmeQuirks(quirks) => f.write_str(&quirks.describe()),
             Self::NvmeScan(scan) => write!(f, "{scan}"),
+            Self::NvmeSilence(silence) => write!(f, "{silence}"),
         }
     }
 }
@@ -2757,6 +2761,11 @@ pub unsafe fn probe_observed(
                     start.quiesce(&mut function);
                 }
                 attached.map(|attached| {
+                    if let Some(silence) = attached.silence {
+                        devices
+                            .warnings
+                            .push((address, Warning::NvmeSilence(Box::new(silence))));
+                    }
                     if !attached.quirks.is_empty() {
                         devices
                             .warnings
