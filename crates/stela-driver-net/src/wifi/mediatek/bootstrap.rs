@@ -82,7 +82,7 @@ impl core::error::Error for Error {}
 /// it: the firmware, then the driver, owns the function, then its identity
 /// registers are read through the remap window its PCI IDs select. `aspm`
 /// is whether its link enables ASPM. The second value is what the chip read
-/// when it gave ownership only after a WLAN subsystem reset
+/// when it refused the first ownership requests and gave way to a later one
 /// ([`Control::driver_own_or_reset`]).
 ///
 /// # Safety
@@ -107,10 +107,12 @@ pub async unsafe fn identify(
     // SAFETY: `identify` requires `Controller::new`'s contract: `clock` is
     // calibrated on this CPU and these are the exclusive requester's registers.
     let mut control = unsafe { Control::new(registers, clock) }.map_err(Error::Control)?;
+    // As found, before the first write, for the log of a chip that refuses.
+    let found = control.chip_state().map_err(Error::Control)?;
     control.firmware_own().await.map_err(Error::Control)?;
     // SAFETY: this control is new and publishes no ring; `identify`'s
     // contract leaves no user of the firmware before this epoch.
-    let (_, refusal) = unsafe { control.driver_own_or_reset(aspm) }
+    let (_, refusal) = unsafe { control.driver_own_or_reset(aspm, found) }
         .await
         .map_err(Error::Control)?;
     let (raw_chip, raw_revision, raw_bound) =

@@ -4,8 +4,8 @@
 //! Initial source MAC/WTBL/basic-rate effects, with the explicit raw-802.11
 //! global translation profile. These observations grant no station or policy.
 use super::{
-    BarIo, Control, Error, MT_CONN_ON_LPCTL, MT_WFDMA0_TX_RING0_EXT_CTRL, Observation, rx_ring,
-    tx_ring,
+    BarIo, Control, Error, MT_CONN_ON_LPCTL, MT_TOP_LPCR_HOST_BAND0, MT_WFDMA0_TX_RING0_EXT_CTRL,
+    Observation, rx_ring, tx_ring,
 };
 use crate::wifi::mediatek::identity::Chip;
 use stela_driver_base::stepped::{block_on, until};
@@ -54,8 +54,8 @@ impl<I: BarIo> Control<I> {
                 self.driver_owned = false;
                 // mt7921e_driver_own uses the TOP LPCR FW-own bit, rather
                 // than substituting the common driver's bit2 sync poll.
-                self.registers.write32(0x18060010, 2)?;
-                self.poll(0x18060010, 1, 0, 500_000).await?;
+                self.registers.write32(MT_TOP_LPCR_HOST_BAND0, 2)?;
+                self.poll(MT_TOP_LPCR_HOST_BAND0, 1, 0, 500_000).await?;
                 self.driver_owned = true;
             } else {
                 self.driver_owned = false;

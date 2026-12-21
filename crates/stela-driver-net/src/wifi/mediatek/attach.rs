@@ -129,8 +129,8 @@ pub struct Attached<C: 'static> {
     /// The firmware reported no valid station address, so the station took
     /// a random locally administered one, as `mt76_eeprom_override` does.
     pub random_address: bool,
-    /// What the chip read when it gave the driver ownership only after a
-    /// WLAN subsystem reset.
+    /// What the chip read when it refused the driver's first ownership
+    /// requests and gave way to a later one.
     pub own_refusal: Option<control::OwnRefusal>,
     /// The function's hand-back before a restart or power-off.
     pub hand_back: HandBack,
@@ -206,8 +206,8 @@ pub const BRING_UP_ATTEMPTS: u32 = 10;
 
 /// Whether a failed bring-up may succeed after a WLAN subsystem reset, as
 /// `mt7925_init_hardware` retries `__mt7925_init_hardware`. A function that
-/// stopped answering (`bus_hung`), one that refused ownership before and
-/// after its own WLAN subsystem reset, missing firmware or regulatory input, or
+/// stopped answering (`bus_hung`), one that refused ownership through every
+/// round of its own requests and resets, missing firmware or regulatory input, or
 /// a refused chip never will.
 fn retryable(error: &AttachError) -> bool {
     match error {
@@ -278,7 +278,7 @@ pub struct Hardware<C: 'static> {
     /// The bring-up runs from station polls: every command waits at most the
     /// runtime bound.
     polled: bool,
-    /// The last ownership refusal a WLAN subsystem reset ended.
+    /// The last ownership refusal a later request ended.
     own_refusal: Option<control::OwnRefusal>,
 }
 
@@ -725,6 +725,8 @@ mod tests {
                     lpctl: 4,
                     misc: 3,
                     aspm: false,
+                    found: control::ChipState { lpctl: 0, misc: 3 },
+                    rounds: 3,
                 },
                 step: "driver own after the reset",
                 last: 4,
@@ -759,6 +761,8 @@ mod tests {
                     lpctl: 4,
                     misc: 1,
                     aspm: false,
+                    found: control::ChipState { lpctl: 0, misc: 1 },
+                    rounds: 3,
                 },
                 step: "driver own after the reset",
                 last: 4,
