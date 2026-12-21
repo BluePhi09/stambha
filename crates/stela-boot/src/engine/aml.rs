@@ -1800,13 +1800,8 @@ impl HostAcpi {
                     output::arguments(format_args!("HOST ACPI power button refused: {error:?}\n"));
                 }
                 self.attach_power_buttons();
-                // A processor's notification (0x80 _PPC, 0x81 _CST, 0x82
-                // _TPC changed) is no power-source change. Coreboot's
-                // ThinkPad AML notifies every processor 0x81 from AC._PSR
-                // (PNOT), so refreshing the power objects on it read _PSR
-                // again, which notified again: a full battery and AC
-                // refresh (~285 ms of EC reads on a T480) after every guest
-                // slice, which starved the boot PE.
+                // Their notifications are no power-source change
+                // (`may_change_power`).
                 let processors: Vec<String> = self
                     .session
                     .processors()
@@ -1818,10 +1813,10 @@ impl HostAcpi {
                     })
                     .unwrap_or_default();
                 match self.session.notify_all(move |path, value| {
-                    if !path
-                        .as_deref()
-                        .is_some_and(|path| processors.iter().any(|cpu| cpu == path))
-                    {
+                    if stela_boot_core::acpi_hardware::may_change_power(
+                        path.as_deref(),
+                        &processors,
+                    ) {
                         POWER_CHANGED.store(true, Ordering::Release);
                     }
                     if stela_drivers::probe::backlight::switches(value) {
