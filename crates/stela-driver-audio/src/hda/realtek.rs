@@ -122,12 +122,13 @@ impl<R: Registers, T: Timer> Controller<R, T> {
         self.coefficient_index(codec, index)?;
         self.verb(Verb::long(codec, PROCESSING, 4, current)?)?;
         self.coefficient_index(codec, index)?;
-        let observed = u16::try_from(self.verb(Verb::long(codec, PROCESSING, 12, 0)?)?).map_err(
-            |_| Error::CoefficientRejected {
-                node: PROCESSING,
-                index,
-            },
-        )?;
+        let observed =
+            u16::try_from(self.verb(Verb::long(codec, PROCESSING, 12, 0)?)?).map_err(|_| {
+                Error::CoefficientRejected {
+                    node: PROCESSING,
+                    index,
+                }
+            })?;
         Ok(CoefficientChange {
             index,
             previous,

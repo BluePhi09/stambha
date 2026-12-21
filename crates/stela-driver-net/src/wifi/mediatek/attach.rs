@@ -220,9 +220,9 @@ fn gone(error: &AttachError) -> bool {
 fn retryable(error: &AttachError) -> bool {
     match error {
         _ if gone(error) => false,
-        AttachError::Bootstrap(bootstrap::Error::Control(
-            control::Error::DriverOwnRefused { .. },
-        )) => false,
+        AttachError::Bootstrap(bootstrap::Error::Control(control::Error::DriverOwnRefused {
+            ..
+        })) => false,
         AttachError::Bootstrap(_) => true,
         _ => false,
     }

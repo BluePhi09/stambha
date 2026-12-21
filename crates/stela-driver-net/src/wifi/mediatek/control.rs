@@ -378,7 +378,8 @@ impl<I: BarIo> Control<I> {
     /// who owns the chip.
     async fn request_top_driver_own(&mut self) -> Result<DriverOwned, Error> {
         self.registers.write32(MT_TOP_LPCR_HOST_BAND0, 1 << 1)?;
-        self.poll(MT_TOP_LPCR_HOST_BAND0, 1 << 0, 0, 500_000).await?;
+        self.poll(MT_TOP_LPCR_HOST_BAND0, 1 << 0, 0, 500_000)
+            .await?;
         let status = self.poll(MT_CONN_ON_LPCTL, 1 << 2, 0, 50_000).await?;
         Ok(DriverOwned {
             attempts: 1,

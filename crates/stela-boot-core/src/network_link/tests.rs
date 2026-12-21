@@ -491,8 +491,14 @@ fn a_request_waits_for_a_dropped_link_before_its_attempt_fails() {
     let mut wait = LinkWait::default();
     assert_eq!(wait.step(5, true, 45_000, Search::Idle), LinkStep::Go);
     // Back after 9 s: the request goes, and nothing was looked for.
-    assert_eq!(wait.step(1_000, false, 45_000, Search::Idle), LinkStep::Wait);
-    assert_eq!(wait.step(9_999, false, 45_000, Search::Idle), LinkStep::Wait);
+    assert_eq!(
+        wait.step(1_000, false, 45_000, Search::Idle),
+        LinkStep::Wait
+    );
+    assert_eq!(
+        wait.step(9_999, false, 45_000, Search::Idle),
+        LinkStep::Wait
+    );
     assert_eq!(wait.step(10_000, true, 45_000, Search::Idle), LinkStep::Go);
     // Gone again, for good, with no other adapter: twice the same.
     for start in [20_000, 80_000] {
@@ -500,9 +506,15 @@ fn a_request_waits_for_a_dropped_link_before_its_attempt_fails() {
         for now in [start, end - 1] {
             assert_eq!(wait.step(now, false, 45_000, Search::Idle), LinkStep::Wait);
         }
-        assert_eq!(wait.step(end, false, 45_000, Search::Idle), LinkStep::Search);
+        assert_eq!(
+            wait.step(end, false, 45_000, Search::Idle),
+            LinkStep::Search
+        );
         assert_eq!(wait.step(end, false, 45_000, Search::Asked), LinkStep::Wait);
-        assert_eq!(wait.step(end, false, 45_000, Search::Nowhere), LinkStep::Fail);
+        assert_eq!(
+            wait.step(end, false, 45_000, Search::Nowhere),
+            LinkStep::Fail
+        );
     }
     // A link that needs no wait (a wired one) is looked past at once.
     let mut wired = LinkWait::default();

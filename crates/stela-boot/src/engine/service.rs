@@ -501,9 +501,10 @@ impl Service {
             });
         }
         // An install's own network, which its restore uses minutes apart.
-        if let Some(experiment) = restore.as_mut().filter(|experiment| {
-            experiment.network_due() && due(HOST_NETWORK, true, &mut turn)
-        }) {
+        if let Some(experiment) = restore
+            .as_mut()
+            .filter(|experiment| experiment.network_due() && due(HOST_NETWORK, true, &mut turn))
+        {
             let slowest = experiment.keep_network(network.as_mut());
             lap.part_of(Part::Network, |_| {
                 let keeper = slowest.map_or(String::from("-"), |(step, us)| {

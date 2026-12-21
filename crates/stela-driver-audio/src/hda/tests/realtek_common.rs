@@ -202,10 +202,7 @@ fn failed_controls_require_reset() {
             }
         );
         assert!(controller.routing_failed);
-        assert_eq!(
-            model.borrow().coefficient_writes,
-            usize::from(fault == 3)
-        );
+        assert_eq!(model.borrow().coefficient_writes, usize::from(fault == 3));
         let before = access_counts(&model);
         assert_eq!(controller.start(stream), Err(Error::NeedsReset));
         assert_eq!(

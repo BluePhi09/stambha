@@ -363,7 +363,8 @@ impl<R: Registers, T: Timer> Controller<R, T> {
         while !self.expired(start, 10_000) {
             self.timer.relax();
         }
-        let reset = self.synaptics_child_transaction(RESET, None, 2, self.config.reset_timeout_us)?;
+        let reset =
+            self.synaptics_child_transaction(RESET, None, 2, self.config.reset_timeout_us)?;
         if reset[0].byte != BAT_OK || !matches!(reset[1].byte, 0 | 3 | 4) {
             return Err(ErrorKind::Synaptics(Error::ChildReset([
                 reset[0].byte,

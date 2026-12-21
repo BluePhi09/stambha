@@ -219,9 +219,7 @@ pub fn fallback_line(choice: Choice, hung: &HungProbe) -> alloc::string::String 
         Choice::I915 => alloc::string::String::from(
             "i915 stays, as --intel-gpu-driver i915 asks; --intel-gpu-driver xe has xe drive it",
         ),
-        Choice::Xe => {
-            alloc::string::String::from("xe drives it, as --intel-gpu-driver xe asks")
-        }
+        Choice::Xe => alloc::string::String::from("xe drives it, as --intel-gpu-driver xe asks"),
     };
     alloc::format!(
         "{FALLBACK}{address}{NEVER_FINISHED}{seconds} s of waiting, in {start}): {does}\n"
@@ -362,7 +360,10 @@ mod tests {
         assert!(auto.starts_with("GPU FALLBACK"), "{auto}");
         assert!(auto.contains("38 s"), "{auto}");
         assert!(auto.contains("xe drive it"), "{auto}");
-        assert!(auto.contains("the last start that got past the menu"), "{auto}");
+        assert!(
+            auto.contains("the last start that got past the menu"),
+            "{auto}"
+        );
         assert!(auto.contains("--intel-gpu-driver xe"), "{auto}");
         assert!(fallback_line(Choice::I915, &hung).contains("i915 stays"));
         assert!(fallback_line(Choice::Xe, &hung).contains("xe drives it"));
@@ -378,9 +379,8 @@ mod tests {
     fn a_start_on_xe_after_a_hang_keeps_xe_on_battery_and_tries_i915_on_the_charger() {
         let hung = hung_i915_probe(HUNG).unwrap();
         let fallback = fallback_line(Choice::Auto, &hung);
-        let on_xe = alloc::format!(
-            "[   28.122] {fallback}[   28.500] GPU 0000:00:02.0: xe bound it\n"
-        );
+        let on_xe =
+            alloc::format!("[   28.122] {fallback}[   28.500] GPU 0000:00:02.0: xe bound it\n");
         // That start shows no hang of its own.
         assert_eq!(hung_i915_probe(&on_xe), None);
         let kept = kept_on_battery(&on_xe, true).unwrap();

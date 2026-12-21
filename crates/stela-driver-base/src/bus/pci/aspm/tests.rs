@@ -311,7 +311,7 @@ fn l1ss_absence_skips_missing_controls_and_malformed_capabilities_still_refuse()
             0 => broken.config.words[0x180 / 4] |= 0x180 << 20, // loop
             1 => broken.config.words[0x180 / 4] |= 0x183 << 20, // misalignment
             2 => broken.config.words[0x180 / 4] |= 0x080 << 20, // below extended space
-            3 => broken.config.words[0x184 / 4] = 0, // support absent
+            3 => broken.config.words[0x184 / 4] = 0,            // support absent
             4 => {
                 broken.config.words[0x184 / 4] = 0x10;
             } // enabled unsupported L1.2
@@ -346,10 +346,7 @@ fn an_l1ss_capability_of_any_version_is_used_and_the_first_of_two_counts() {
         disable_l1_2_with(&mut endpoint, core::slice::from_mut(&mut parent)).unwrap();
         assert_eq!(
             *writes.borrow(),
-            [
-                (endpoint.address, 0x188, 0xb),
-                (parent.address, 0x188, 0xb)
-            ],
+            [(endpoint.address, 0x188, 0xb), (parent.address, 0x188, 0xb)],
             "version {version}"
         );
         assert_eq!(parent.config.words[0x208 / 4], 0xf);

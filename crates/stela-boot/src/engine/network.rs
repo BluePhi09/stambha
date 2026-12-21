@@ -857,7 +857,11 @@ impl HostNetwork {
             && self.transfers == 0
             && let Some(network) = link.network()
         {
-            if self.joined.as_ref().is_some_and(|joined| *joined != network) {
+            if self
+                .joined
+                .as_ref()
+                .is_some_and(|joined| *joined != network)
+            {
                 output::arguments(format_args!(
                     "NETWORK adapter {} joined another network: asking for an address there\n",
                     link.device.location()
@@ -1969,9 +1973,8 @@ impl GuestNetwork {
     /// macOS runs then asks for its signatures through the host alone. None
     /// while another processor is inside the host drivers.
     fn lend(&mut self) -> Option<RootLink> {
-        let wired_up = |link: &mut RootLink| {
-            !link.device.wireless() && link.carrier_now() == Some(true)
-        };
+        let wired_up =
+            |link: &mut RootLink| !link.device.wireless() && link.carrier_now() == Some(true);
         if let Some(index) = self
             .spares
             .iter_mut()

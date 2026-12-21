@@ -1078,7 +1078,14 @@ pub(super) fn resize_for(drawing: usize, wanted: (usize, usize), sizing: super::
     let Node(fd) = display.release();
     match take_as(&name, fd, (wanted.0 as u32, wanted.1 as u32), choice) {
         Ok(mut display) => {
-            report_taken(&name, index, &mut display, choice, sizing.ram, Some(drawing));
+            report_taken(
+                &name,
+                index,
+                &mut display,
+                choice,
+                sizing.ram,
+                Some(drawing),
+            );
             SIZED_INTEGRATED.store(true, Ordering::Relaxed);
             crate::status::take_screen(Some(screen(&display)));
             *taken = Some((name, display));

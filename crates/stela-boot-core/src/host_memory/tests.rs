@@ -1514,10 +1514,15 @@ fn a_pc_with_plenty_of_ram_keeps_a_whole_desktop_for_the_integrated_gpu_that_may
         "{}",
         region / MIB
     );
-    assert_eq!([sizes.fallback, sizes.guest].map(|b| b / MIB), [2528, 20668]);
+    assert_eq!(
+        [sizes.fallback, sizes.guest].map(|b| b / MIB),
+        [2528, 20668]
+    );
     let line = plan.describe(&sizes);
     assert!(
-        line.contains("the heap takes 2528M more, as this PC has the RAM to hold a whole desktop (4096M)"),
+        line.contains(
+            "the heap takes 2528M more, as this PC has the RAM to hold a whole desktop (4096M)"
+        ),
         "{line}"
     );
     // Its pack's room moves the window and its block records alike.
@@ -1533,7 +1538,10 @@ fn a_pc_with_plenty_of_ram_keeps_a_whole_desktop_for_the_integrated_gpu_that_may
             };
             let bound = |plan| page_bound(&sizes_of_plan(free(installed), plan), memory);
             assert!(bound(with) >= bound(without), "{installed} GiB, {memory:?}");
-            assert!(bound(with) >= FALLBACK_DESKTOP, "{installed} GiB, {memory:?}");
+            assert!(
+                bound(with) >= FALLBACK_DESKTOP,
+                "{installed} GiB, {memory:?}"
+            );
         }
     }
 }

@@ -189,8 +189,7 @@ pub const TAIL_BYTES: usize = 256 << 10;
 /// names, past any later start that only showed the menu ([`last_run`]), or
 /// are all the decisions read.
 pub fn enough(newest: &[u8], ran: u64) -> bool {
-    newest.len() >= TAIL_BYTES
-        || boot_marker(&String::from_utf8_lossy(newest), ran).is_some()
+    newest.len() >= TAIL_BYTES || boot_marker(&String::from_utf8_lossy(newest), ran).is_some()
 }
 
 /// Where the marker line of boot `boot`, of either name, starts in `text`.

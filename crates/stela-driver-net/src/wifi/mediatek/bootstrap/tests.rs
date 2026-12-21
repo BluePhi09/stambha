@@ -552,9 +552,7 @@ fn no_mac_register_is_touched_before_the_firmware_runs() {
         {
             let b = f.bar.0.lock().unwrap();
             // MDP, WTBL and the two bands' MAC blocks.
-            let mac = |offset: u32| {
-                matches!(offset, 0xe000..0x10000 | 0x20000..0x40000 | 0xa0000..0xa5000)
-            };
+            let mac = |offset: u32| matches!(offset, 0xe000..0x10000 | 0x20000..0x40000 | 0xa0000..0xa5000);
             assert!(!b.log.iter().any(|v| mac(v.1)), "{chip:?}");
         }
         f.policy(chip);
