@@ -3123,8 +3123,9 @@ pub unsafe fn probe_observed(
     // (2026-12-16 to 12-17) its port failed Address Device or GET_DESCRIPTOR
     // at each of the eight boots whose Wi-Fi start came first, and its
     // firmware loaded at both whose USB came first, as on every other
-    // MediaTek PC's log, whose USB came first. Linux probes the two apart
-    // and resets neither function at probe. So the Wi-Fi starts after every
+    // MediaTek PC's log, whose USB came first. Linux resets the WLAN
+    // subsystem at probe too, but never the function's bus, which the claim
+    // does. So the Wi-Fi starts after every
     // xHCI controller's devices, its Bluetooth's firmware load among them.
     for function in mediatek_wifi {
         let address = function.address;

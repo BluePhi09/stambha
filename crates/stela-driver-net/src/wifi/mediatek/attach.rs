@@ -341,8 +341,9 @@ impl<C: 'static> Hardware<C> {
         // SAFETY: as above, with the kept domain and page source.
         let installed =
             unsafe { controller.install(self.pages, self.domain.clone(), self.aspm) }.await;
-        if controller.phase() != bootstrap::Phase::Fresh {
-            // The install reset the WLAN subsystem before any ring.
+        if installed.is_ok() {
+            // The install reset the WLAN subsystem and stopped WFDMA before
+            // any ring; one that failed may have done neither.
             self.release_failed();
         }
         match self
