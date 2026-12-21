@@ -224,6 +224,10 @@ pub enum Warning {
     /// (`Ring::receive_ring`): the ring runs on packed 2 KiB buffers,
     /// without Linux's descriptor fetch mode ([`receive_config_for`]).
     PackedReceiveBuffers,
+    /// The link's power saving (ASPM L0s and L1) could not be turned off:
+    /// the chip starts with it as it is, as Linux r8169 goes on when
+    /// `pci_disable_link_state` fails.
+    LinkPowerUnchanged,
 }
 impl fmt::Display for Warning {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -244,6 +248,9 @@ impl fmt::Display for Warning {
             ),
             Self::PackedReceiveBuffers => f.write_str(
                 "no DMA memory for 16 KiB receive buffers: started on packed 2 KiB buffers, without Linux's descriptor fetch mode",
+            ),
+            Self::LinkPowerUnchanged => f.write_str(
+                "the PCIe link's power saving could not be turned off: started with it as it is, as Linux does",
             ),
         }
     }
@@ -475,9 +482,11 @@ impl Realtek {
                 BlockError::Unsupported("not a supported Realtek PCI Ethernet candidate").into(),
             );
         }
+        let mut link_power_failed = false;
         let pcie_link_control = prepare_pcie_link(function, |function| {
             // SAFETY: caller grants exclusive PCI segment access and valid ECAM.
-            unsafe { pci::disable_aspm_link(function, handoff) }
+            link_power_failed = unsafe { pci::disable_aspm_link(function, handoff) }.is_err();
+            Ok(())
         })?;
         function.power_up(clock.minimum())?;
         let bars = function.bars()?;
@@ -526,6 +535,9 @@ impl Realtek {
         let mac = read_station(&hardware)?;
         let identity = format!("{:04x}:{:04x}", function.vendor, function.device);
         let mut warnings = Vec::new();
+        if link_power_failed {
+            warnings.push(Warning::LinkPowerUnchanged);
+        }
         let script = optional_firmware(provider, &identity, revision, &mut warnings);
         warnings.extend(hardware.configure_phy(script.as_ref(), subsystem == 0xe000_1458)?);
         hardware.reset()?; // Linux resets the MAC again after PHY initialization.

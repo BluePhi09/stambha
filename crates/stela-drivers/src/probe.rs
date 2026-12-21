@@ -2849,6 +2849,17 @@ pub unsafe fn probe_observed(
                 if attached.is_err() {
                     start.quiesce(&mut function);
                 }
+                if let Ok(device) = &attached
+                    && let Some(error) = &device.link_power_failed
+                {
+                    devices.warnings.push((
+                        address,
+                        Warning::Text(alloc::format!(
+                            "igc: the PCIe link's power saving could not be turned off \
+                             ({error}); started with it as it is, as Linux does"
+                        )),
+                    ));
+                }
                 attach_link!(attached, Adapter::Igc);
             } else if net::e1000e::matches(&function) {
                 let minimum = minimum_for_function!().clone();
@@ -2858,6 +2869,17 @@ pub unsafe fn probe_observed(
                     unsafe { E1000e::new(&mut function, &network_handoff, dma, minimum.clone()) };
                 if attached.is_err() {
                     start.quiesce(&mut function);
+                }
+                if let Ok(device) = &attached
+                    && let Some(error) = &device.link_power_failed
+                {
+                    devices.warnings.push((
+                        address,
+                        Warning::Text(alloc::format!(
+                            "e1000e: the PCIe link's power saving could not be turned off \
+                             ({error}); started with it as it is, as Linux does"
+                        )),
+                    ));
                 }
                 attach_link!(attached, Adapter::E1000e);
             } else if pch::matches(&function) {
