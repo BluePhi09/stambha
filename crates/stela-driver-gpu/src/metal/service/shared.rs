@@ -794,6 +794,12 @@ impl<B: Backend, C: Compiler> Drop for Turn<'_, B, C> {
             (self.0.host.run)(self.0.host.stack, &mut || completed |= (**self).signaled());
         }
         let refusing = self.0.refusals.load(Ordering::Acquire) != 0;
+        // Only a look sends work the kernel driver never saw again, and no
+        // waiter asks for one while it is held: ask for it here, or a still
+        // picture would stay until another call came.
+        if !self.device().is_lost() && self.device().unsent() {
+            self.0.stale.store(true, Ordering::SeqCst);
+        }
         let device = self.device();
         let submitted = device.submitted_serial();
         let serial = device.completed_serial();

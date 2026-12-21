@@ -1525,8 +1525,14 @@ impl<B: Backend, C: Compiler> Device<B, C> {
             if self.lost {
                 return Err(Error::DeviceLost);
             }
-            if !self.send(unsent)? {
-                return Ok(());
+            match self.send(unsent) {
+                Ok(true) => {}
+                Ok(false) => return Ok(()),
+                Err(Error::DeviceLost) => return Err(Error::DeviceLost),
+                // Settled with its own command buffer
+                // ([`Self::take_submit_failure`]): it is no answer to
+                // whichever later call sent it again.
+                Err(_) => {}
             }
         }
         let mut blocked: Vec<[u64; 2]> = Vec::new();
@@ -2199,6 +2205,11 @@ impl<B: Backend, C: Compiler> Device<B, C> {
                 .in_flight
                 .iter()
                 .any(|flight| flight.serial == serial && flight.track != Track::Done)
+    }
+
+    /// Whether a submission the kernel driver never saw waits to go again.
+    pub fn unsent(&self) -> bool {
+        !self.queue.unsent.is_empty()
     }
 
     /// Whether some connection's completion differs from the device's:

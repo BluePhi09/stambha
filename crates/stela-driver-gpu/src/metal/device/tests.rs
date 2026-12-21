@@ -6276,9 +6276,11 @@ fn a_submission_refused_when_it_goes_again_fails_only_its_command_buffer() {
     device.backend().submit_error = Some(Error::NotTaken);
     let first = device.commit_for(1, device.new_command_buffer()).unwrap();
     device.backend().submit_error = Some(Error::OutOfMemory);
-    assert_eq!(device.poll(), Err(Error::OutOfMemory));
-    assert!(!device.is_lost());
+    assert!(device.unsent());
+    // The poll that sent it again does not answer its refusal, which would
+    // lose the device for every connection.
     assert_eq!(device.poll(), Ok(first), "its completion ends locally");
+    assert!(!device.unsent() && !device.is_lost());
     assert_eq!(
         device.take_submit_failure(1, first),
         Some(Error::OutOfMemory)
