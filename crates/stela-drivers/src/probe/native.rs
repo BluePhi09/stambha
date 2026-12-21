@@ -763,7 +763,12 @@ pub(super) unsafe fn mediatek_wifi(
             },
             quiesced,
         )),
-        Err(error) => {
+        Err((error, hand_back)) => {
+            // Its firmware may run, or the chip be half started: the stop
+            // hands it back as it does a working one.
+            if let Some(hand_back) = hand_back {
+                super::hand_back::keep(alloc::format!("{address}"), hand_back);
+            }
             let error = unmastered(&mut owner.0.borrow_mut(), Error::MediatekWifi(error));
             Err((error, Some(kept)))
         }

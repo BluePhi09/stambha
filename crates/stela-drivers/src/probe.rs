@@ -1803,8 +1803,8 @@ impl Devices {
     }
 
     /// The MediaTek Wi-Fi functions whose chip refused the driver before
-    /// and after its WLAN subsystem reset, which a restart that kept the PC
-    /// powered leaves (`mediatek::attach::WARM_RESTART_REFUSAL`).
+    /// and after its WLAN subsystem resets
+    /// (`mediatek::attach::OWNERSHIP_REFUSAL`).
     pub fn wifi_ownership_refused(&self) -> impl Iterator<Item = Address> + '_ {
         use net::wifi::mediatek::{attach::AttachError, bootstrap, control};
         self.failures.iter().filter_map(|(address, error)| {
@@ -3123,8 +3123,9 @@ pub unsafe fn probe_observed(
     // (2026-12-16 to 12-17) its port failed Address Device or GET_DESCRIPTOR
     // at each of the eight boots whose Wi-Fi start came first, and its
     // firmware loaded at both whose USB came first, as on every other
-    // MediaTek PC's log, whose USB came first. Linux probes the two apart
-    // and resets neither function at probe. So the Wi-Fi starts after every
+    // MediaTek PC's log, whose USB came first. Linux resets the WLAN
+    // subsystem at probe too, but never the function's bus, which the claim
+    // does. So the Wi-Fi starts after every
     // xHCI controller's devices, its Bluetooth's firmware load among them.
     for function in mediatek_wifi {
         let address = function.address;
@@ -3581,9 +3582,12 @@ unsafe fn attach_native(
                         devices.warnings.push((
                             address,
                             Warning::Text(alloc::format!(
-                                "MediaTek Wi-Fi gave driver ownership only after a WLAN subsystem reset (before it LPCTL {:#x}, CONN_ON_MISC {:#x}, ASPM {})",
+                                "MediaTek Wi-Fi refused the driver at first and gave way in round {} (refusing LPCTL {:#x}, CONN_ON_MISC {:#x}; as found LPCTL {:#x}, CONN_ON_MISC {:#x}; ASPM {})",
+                                refusal.rounds,
                                 refusal.lpctl,
                                 refusal.misc,
+                                refusal.found.lpctl,
+                                refusal.found.misc,
                                 if refusal.aspm { "on" } else { "off" },
                             )),
                         ));

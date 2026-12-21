@@ -2320,10 +2320,11 @@ pub unsafe fn open(
     }
     for address in devices.wifi_ownership_refused() {
         output::arguments(format_args!(
-            "WIFI {address} refused the driver after a restart that kept the PC powered; a full \
-             power-off clears it: shut the PC down (not restart), wait ten seconds, turn it on\n"
+            "WIFI {address} did not start: its MediaTek chip refused the driver through every \
+             request and reset; the cause is not known, and turning the PC fully off and on \
+             helped on some PCs and not on others\n"
         ));
-        crate::status::warning(WIFI_NEEDS_POWER_OFF);
+        crate::status::warning(WIFI_REFUSED);
     }
     WIFI_ROOT.store(root, core::sync::atomic::Ordering::Release);
     let inputs = Inputs {
@@ -3041,20 +3042,21 @@ pub struct Inputs {
 }
 
 /// The screen's line for a MediaTek Wi-Fi chip that refused the driver
-/// after a warm restart (`stela_drivers::probe::Devices::wifi_ownership_refused`).
-const WIFI_NEEDS_POWER_OFF: &str = "Wi-Fi did not start: the chip needs a full power-off. Shut \
-     the PC down (not restart), wait ten seconds and turn it on again";
+/// (`stela_drivers::probe::Devices::wifi_ownership_refused`).
+const WIFI_REFUSED: &str = "Wi-Fi did not start: its MediaTek chip refused the driver. Turning \
+     the PC fully off and on helped on some PCs, not on all";
 
 /// The loader root the probe's devices are reached in, for the Wi-Fi
 /// hand-back at the stop ([`hand_back_wifi`]).
 static WIFI_ROOT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
-/// Hand every running MediaTek Wi-Fi function back as Linux's
+/// Hand every MediaTek Wi-Fi function that started, or failed to, back as Linux's
 /// `mt7921_pci_shutdown` and `mt7925_pci_shutdown` do before a reboot or
 /// power-off (driver own, WFDMA stopped, WLAN subsystem reset), so the next
-/// boot finds the chip as a cold start leaves it: an RZ616 left running
-/// through a restart that keeps the PC powered refused the driver at the
-/// next boot (klangfan's boots 9 and 10, 2026-12-06). `before` names the
+/// boot does not find this one's firmware running: an RZ616 left running
+/// through a restart that kept the PC powered refused the driver at the
+/// next boot (klangfan's boots 9 and 10, 2026-12-06), though whether the
+/// running firmware was the reason is not known. `before` names the
 /// transition for the boot log.
 pub(super) fn hand_back_wifi(before: &str) {
     let functions = stela_drivers::probe::hand_back::take();
