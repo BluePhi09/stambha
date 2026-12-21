@@ -486,6 +486,97 @@ fn the_touchpad_controller_of_the_report_finds_a_page_past_the_firmware_placemen
     assert!(claims.iter().all(|claim| !overlaps(claim, &placed)));
 }
 
+/// The Arrow Lake-HX laptops of the reports: the I2C controller of the
+/// touchpad is on the second root bridge, bus 0x80, whose windows start
+/// with a BAR each. Those BARs are aligned to more than their window.
+#[test]
+fn a_bar_at_a_window_s_base_leaves_the_rest_of_the_window_free() {
+    let windows = [0xb800_0000..0xbe00_0000, 0x80_0000_0000..0x9f_e000_0000];
+    let claims = Claims {
+        exact: vec![0xc000_0000..0xd000_0000, X86_FIXED],
+        beside: vec![
+            assigned_extent(0xb800_0000).unwrap(),
+            assigned_extent(0x80_0000_0000).unwrap(),
+        ],
+        ..Claims::default()
+    };
+    let [all, cut, without] = claims.rounds(&windows);
+    assert_eq!(
+        place(&windows, &all, PAGE_BAR),
+        Err(Refusal::NoRoom(0x1000))
+    );
+    // The BAR below 4 GiB is 64 MiB of its 96 MiB window at most.
+    assert_eq!(
+        place(&windows, &cut, PAGE_BAR),
+        Ok(0xbc00_0000..0xbc00_1000)
+    );
+    assert_eq!(cut, without);
+    // The one above is 64 GiB of its 128 GiB window at most.
+    assert_eq!(
+        place(&windows[1..], &cut, PAGE_BAR),
+        Ok(0x90_0000_0000..0x90_0000_1000)
+    );
+}
+
+#[test]
+fn a_window_another_root_bridge_declares_too_is_used_last_and_around_its_bars() {
+    let windows = [0xb800_0000..0xbe00_0000, 0x80_0000_0000..0x9f_e000_0000];
+    let claims = Claims {
+        exact: vec![0xb800_0000..0xbdff_f000],
+        beside: vec![assigned_extent(0xbdff_f000).unwrap()],
+        elsewhere: vec![assigned_extent(0x80_0000_0000).unwrap()],
+        others: vec![0x80_0000_0000..0x100_0000_0000, 0xb800_0000..0xbe00_0000],
+    };
+    let [all, cut, without] = claims.rounds(&windows);
+    assert_eq!(all.len(), 5);
+    assert!(place(&windows, &all, PAGE_BAR).is_err());
+    assert!(place(&windows, &cut, PAGE_BAR).is_err());
+    // A BAR of the other root bridge may be as large as that one's window,
+    // which covers this whole one.
+    assert!(place(&windows, &without, PAGE_BAR).is_err());
+    // One that is no larger leaves the rest.
+    let claims = Claims {
+        elsewhere: vec![assigned_extent(0x81_0000_0000).unwrap()],
+        ..claims
+    };
+    let [_, cut, without] = claims.rounds(&windows);
+    assert!(place(&windows, &cut, PAGE_BAR).is_err());
+    assert_eq!(
+        place(&windows, &without, PAGE_BAR),
+        Ok(0x80_0000_0000..0x80_0000_1000)
+    );
+}
+
+#[test]
+fn a_bar_outside_every_window_keeps_its_whole_extent() {
+    let windows = [0x9000_0000..0xa000_0000];
+    let claims = Claims {
+        beside: vec![assigned_extent(0x8000_0000).unwrap()],
+        ..Claims::default()
+    };
+    for round in claims.rounds(&windows) {
+        assert!(place(&windows, &round, PAGE_BAR).is_err());
+    }
+}
+
+#[test]
+fn the_widest_claim_over_a_window_is_named() {
+    let claims = Claims {
+        exact: vec![0x7000_0000..0x8000_1000, 0x8000_2000..0x8000_4000],
+        beside: vec![0x8000_4000..0x8000_8000],
+        elsewhere: Vec::new(),
+        others: vec![0x9000_0000..0xa000_0000],
+    };
+    assert_eq!(
+        claims.widest(&(0x8000_0000..0x9000_0000)),
+        Some((
+            0x8000_4000..0x8000_8000,
+            "a BAR of the same root bridge, at most"
+        ))
+    );
+    assert_eq!(claims.widest(&(0xb000_0000..0xc000_0000)), None);
+}
+
 /// Whatever windows and claims, a placement lies in one window, is aligned
 /// to its footprint and overlaps no claim.
 #[test]

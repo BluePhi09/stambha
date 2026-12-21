@@ -12,7 +12,14 @@ use crate::setup::cache_dir;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{fmt::Write as _, fs, io::IsTerminal, path::PathBuf, sync::Mutex, time::Duration};
+use std::{
+    fmt::Write as _,
+    fs,
+    io::IsTerminal,
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::Duration,
+};
 
 const SERVER: &str = "https://stambha-report.stambha-report.workers.dev/v1/report";
 /// The reports one request holds at most, as the server takes them.
@@ -70,21 +77,53 @@ pub(crate) fn note(log: Option<Vec<u8>>) {
     read.extend(log);
 }
 
+const FILE: &str = "speed-reports.json";
+
+/// Where the choice is kept: in the home of the person who ran the command,
+/// so that `stambha report`, which needs no `sudo`, shows and turns off what
+/// a run through `sudo` sent.
 fn file() -> PathBuf {
-    cache_dir().join("speed-reports.json")
+    #[cfg(unix)]
+    if let Some(cache) = crate::setup::person_cache() {
+        return cache.join(FILE);
+    }
+    cache_dir().join(FILE)
+}
+
+fn read(path: &Path) -> Option<Choice> {
+    serde_json::from_slice(&fs::read(path).ok()?).ok()
 }
 
 fn load() -> Choice {
-    fs::read(file())
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+    let choice = read(&file()).unwrap_or_default();
+    // 0.6.7's first builds kept it in the run's own cache, which is root's
+    // under Linux's `sudo`.
+    let older = Some(cache_dir().join(FILE)).filter(|path| *path != file());
+    match older.and_then(|path| read(&path)) {
+        Some(older) => joined(choice, older),
+        None => choice,
+    }
+}
+
+/// `choice` with what only the `older` file holds: a start sent before is
+/// not sent again, and an answer given in `choice` stands.
+fn joined(mut choice: Choice, older: Choice) -> Choice {
+    choice.allowed = choice.allowed.or(older.allowed);
+    for sent in older.sent {
+        if !choice.sent.contains(&sent) {
+            choice.sent.push(sent);
+        }
+    }
+    if choice.last.is_empty() {
+        choice.last = older.last;
+    }
+    choice
 }
 
 fn save(choice: &Choice) -> Result<()> {
-    #[cfg(unix)]
-    let _handback = crate::setup::cache_handback();
     let path = file();
+    #[cfg(unix)]
+    let _handback = path.parent().map(crate::setup::cache_handback);
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
     }
@@ -396,6 +435,9 @@ pub(crate) fn command(on: bool, off: bool) -> Result<()> {
         Some(false) => println!("Speed reports are off. Turn them on: stambha report --on"),
         None => println!("Nothing was sent yet. You are asked before the first speed report."),
     }
+    if choice.allowed == Some(true) && choice.last.is_empty() {
+        println!("None was sent yet: one goes out after macOS has run and you use this app.");
+    }
     for report in &choice.last {
         println!("\nSent last:\n{}", report.shown());
     }
@@ -468,6 +510,30 @@ mod tests {
         ] {
             assert!(shown.contains(value), "{value} in {shown}");
         }
+    }
+
+    /// dev6400's `stambha log` ran through `sudo` and sent a report, and
+    /// `stambha report` without it said nothing was sent: each read its own
+    /// home's file, so `--off` turned nothing off either.
+    #[test]
+    fn an_answer_kept_in_root_s_home_is_taken_over_and_a_newer_one_stands() {
+        let sent = |hash: &str| Choice {
+            allowed: Some(true),
+            sent: vec![hash.into()],
+            last: parse(LOG).into_iter().map(|(_, report)| report).collect(),
+        };
+        let taken = joined(Choice::default(), sent("a"));
+        assert_eq!(taken.allowed, Some(true));
+        assert_eq!(taken.sent, ["a"]);
+        assert_eq!(taken.last.len(), 1);
+        let off = Choice {
+            allowed: Some(false),
+            sent: vec!["b".into(), "a".into()],
+            last: Vec::new(),
+        };
+        let kept = joined(off, sent("a"));
+        assert_eq!(kept.allowed, Some(false));
+        assert_eq!(kept.sent, ["b", "a"]);
     }
 
     #[test]

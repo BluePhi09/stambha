@@ -1569,6 +1569,32 @@ fn fatal_here(message: &dyn core::fmt::Display) -> ! {
     terminate(0x11)
 }
 
+/// End a boot that did all it was asked, as an install check that passed:
+/// `message` is the last line on the screen and in the log, marked as done,
+/// where [`fatal`] shows a failed step. It leaves no record for the next
+/// start to tell of a stop.
+pub fn finished(message: &str) -> ! {
+    heap_stops();
+    if let Claim::Later { first_here } = FIRST_STOP.claim(stopping_processor()) {
+        later_stop(&message, first_here)
+    }
+    arguments(format_args!("\nSTAMBHA FINISHED {message}\n"));
+    unqueue_serial();
+    crate::engine::stop_gpus_for_fatal();
+    crate::native_mmio::shootdown::before_stop_screen();
+    crate::engine::firmware_picture_at_stop();
+    console::reclaim();
+    if console::active() && !RAW_SCREEN.load(Ordering::Relaxed) {
+        crate::status::passed(message);
+        crate::status::info("Stambha is done. You can turn the PC off now.");
+    } else if FIRMWARE_CONSOLE.load(Ordering::Relaxed) {
+        firmware_console("\n");
+        firmware_console(message);
+        firmware_console("\n");
+    }
+    terminate(0x11)
+}
+
 /// Report `message` as the reason the mount stops through an orderly
 /// power-off the caller has requested (`engine::service`), which brings the
 /// GPUs to rest and unloads their firmware first, unlike [`fatal`].

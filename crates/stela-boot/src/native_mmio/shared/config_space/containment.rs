@@ -340,7 +340,12 @@ impl<'a> ContainedPci<'a> {
 /// What the census read of the memory around one function: see
 /// [`Source::fabric_memory`].
 pub(crate) struct FabricMemory {
+    /// The windows of the bridges not above the function.
     pub(crate) claimed: Vec<core::ops::Range<u64>>,
+    /// The extents of the BARs and ROMs under its root bridge.
+    pub(crate) beside: Vec<core::ops::Range<u64>>,
+    /// Those under every other root bridge.
+    pub(crate) elsewhere: Vec<core::ops::Range<u64>>,
     pub(crate) upstream: Vec<placement::BridgeWindows>,
     /// The function's own dwords 0x10 through 0x3c at the census.
     pub(crate) own: placement::Words,
@@ -381,6 +386,19 @@ impl Source {
             above.push(bridge);
             route = find(bridge)?.route;
         }
+        // The root bus `slot` is on or below.
+        let root_bus = |slot: &Slot| -> Result<(u16, u8), String> {
+            let mut at = slot.address;
+            let mut route = slot.route;
+            while let topology::Parent::Bridge(bridge) = route {
+                at = bridge;
+                route = find(bridge)?.route;
+            }
+            Ok((at.segment, at.bus))
+        };
+        let bus = root_bus(own)?;
+        let mut beside = Vec::new();
+        let mut elsewhere = Vec::new();
         let mut claimed = Vec::new();
         let mut upstream = Vec::new();
         for slot in &fabric.slots {
@@ -388,7 +406,11 @@ impl Source {
                 alloc::format!("the PCI census could not read {}'s BARs", slot.address)
             })?;
             let (claims, windows) = placement::decoded(&words, slot.header.bridge.is_some());
-            claimed.extend(claims);
+            if root_bus(slot)? == bus {
+                beside.extend(claims);
+            } else {
+                elsewhere.extend(claims);
+            }
             if let Some(windows) = windows
                 && !above.contains(&slot.address)
             {
@@ -402,6 +424,8 @@ impl Source {
         }
         Ok(FabricMemory {
             claimed,
+            beside,
+            elsewhere,
             upstream,
             own: own.words.expect("every slot's words were read above"),
         })

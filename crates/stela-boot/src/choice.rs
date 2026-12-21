@@ -31,7 +31,7 @@ use crate::{
 use alloc::{format, string::String, vec::Vec};
 use core::time::Duration;
 use stela_boot_core::{
-    chosen_disk::{Adopted, adopt},
+    chosen_disk::{Adopted, NotOffered, Stale, adopt},
     menu_page,
     options::{System, WIFI_PREFER, wifi_word},
     wifi_hardware, wifi_page,
@@ -226,6 +226,53 @@ fn startup_disk(
     }
 }
 
+/// Why the macOS choice `options` is left out though this PC's disks hold a
+/// macOS partition of Stela's; `None` when they hold none. `recorded` is how
+/// the choice stands on the disk the USB records, none without a record, and
+/// each partition found is then asked itself.
+fn not_offered(
+    options: &str,
+    recorded: Option<Readiness>,
+    pending: &Pending,
+) -> Option<NotOffered> {
+    let found = crate::installer::installed();
+    if found.is_empty() {
+        return None;
+    }
+    let states: Vec<Readiness> = match recorded {
+        Some(readiness) => Vec::from([readiness]),
+        None => found
+            .iter()
+            .filter_map(|disk| with_disk(options, Some(disk)))
+            .map(|options| selection::ready(&options, ChoiceKind::Mac, pending))
+            .collect(),
+    };
+    let ready = states.iter().filter(|r| **r == Readiness::Ready).count();
+    let why = if ready > 1 {
+        NotOffered::Several
+    } else {
+        // What a person would least like erased comes first.
+        states
+            .iter()
+            .filter_map(|readiness| match readiness {
+                Readiness::Ready => None,
+                Readiness::Unknown => Some((0, NotOffered::Unread)),
+                Readiness::Unprepared => Some((2, NotOffered::Unfinished)),
+                Readiness::NotInstalled | Readiness::Stale(Stale::NoMacOs) => {
+                    Some((3, NotOffered::NoSystem))
+                }
+                Readiness::Stale(_) => Some((1, NotOffered::OtherDisk)),
+            })
+            .min_by_key(|(order, _)| *order)
+            .map(|(_, why)| why)?
+    };
+    output::arguments(format_args!(
+        "CHOICE macOS not offered though this PC has {} macOS partitions: {why:?}\n",
+        found.len()
+    ));
+    Some(why)
+}
+
 /// The disk a choice of `kind` takes ([`chosen_disk::disk_for`]).
 fn disk_for(kind: ChoiceKind, disk: Option<&str>, found: bool) -> Option<&str> {
     stela_boot_core::chosen_disk::disk_for(kind == ChoiceKind::Mac, disk, found)
@@ -303,6 +350,9 @@ struct Menu<'a> {
     notice: Option<&'static str>,
     /// Why the machine can only be set up, shown while nothing else is.
     held: Option<&'a str>,
+    /// Why a macOS partition on this PC's disks is not offered, shown in
+    /// place of `held`.
+    not_offered: Option<NotOffered>,
     /// The Wi-Fi network an entry joins (its `--wifi`), which `W` opens the
     /// Wi-Fi page for ([`crate::wifi_menu`]); none when no entry joins one.
     wifi: Option<String>,
@@ -375,6 +425,8 @@ impl<'a> Menu<'a> {
             .map(|(_, options)| options.as_deref().and_then(storage))
             .collect();
         let mut items = Vec::new();
+        // The first macOS choice left out, while none can start.
+        let mut missing = None;
         for (n, entry) in choices.entries.iter().enumerate() {
             let kind = entry.kind();
             let left_out = match (kind, readiness[n]) {
@@ -391,14 +443,29 @@ impl<'a> Menu<'a> {
                 _ => None,
             };
             match left_out {
-                Some(reason) => output::arguments(format_args!(
-                    "CHOICE {} ({}) left out: {reason}\n",
-                    n + 1,
-                    entry.name
-                )),
+                Some(reason) => {
+                    output::arguments(format_args!(
+                        "CHOICE {} ({}) left out: {reason}\n",
+                        n + 1,
+                        entry.name
+                    ));
+                    if kind == ChoiceKind::Mac && missing.is_none() {
+                        missing = Some(n);
+                    }
+                }
                 None => items.push(Item::Choice(n, kind)),
             }
         }
+        let mac_offered = items
+            .iter()
+            .any(|item| matches!(item, Item::Choice(_, ChoiceKind::Mac)));
+        let not_offered = missing.filter(|_| !mac_offered).and_then(|n| {
+            not_offered(
+                &choices.entries[n].options,
+                resolved[n].as_ref().map(|_| readiness[n]),
+                pending,
+            )
+        });
         // A setup without its restore choice still lists its own.
         if items.is_empty() {
             items.extend(
@@ -457,6 +524,7 @@ impl<'a> Menu<'a> {
             selected,
             notice: None,
             held,
+            not_offered,
             wifi: choices
                 .entries
                 .iter()
@@ -542,7 +610,8 @@ impl<'a> Menu<'a> {
     /// The tiles under the version, the chosen one lit, then the countdown
     /// or a notice over the keys ([`menu_page`]).
     fn draw(&self, canvas: &mut Canvas) {
-        let status = match (self.notice, self.countdown, self.held) {
+        let held = self.not_offered.map(NotOffered::screen).or(self.held);
+        let status = match (self.notice, self.countdown, held) {
             (Some(notice), _, _) => Some(String::from(notice)),
             (None, Some(seconds), _) => Some(format!(
                 "Starting {} in {seconds} s \u{b7} press any key to choose",

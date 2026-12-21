@@ -93,12 +93,14 @@ mod wizard;
 pub(crate) use command::{Command, Global};
 pub(crate) use elevation::hold_window;
 pub(crate) use installed::NextBoot;
-/// Hands what this run writes to the user's cache back to them under sudo,
-/// as it is dropped.
+/// Hands what this run writes to `cache`, a folder in the user's home, back
+/// to them under sudo, as it is dropped.
 #[cfg(unix)]
-pub(crate) fn cache_handback() -> impl Drop {
-    ownership::Handback::start(&[cache_dir()])
+pub(crate) fn cache_handback(cache: &Path) -> impl Drop + use<> {
+    ownership::Handback::start(&[cache.to_path_buf()])
 }
+#[cfg(unix)]
+pub(crate) use sources::person_cache;
 
 pub(crate) use prepare::{cache_dir, download_dir, ensure_room};
 

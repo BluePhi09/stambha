@@ -447,10 +447,7 @@ pub(super) fn image_caches() -> Vec<PathBuf> {
                 _ => "/root",
             })));
         for home in homes {
-            let home = home.into_os_string();
-            if let Some(cache) = super::prepare::cache_dir_in(std::env::consts::OS, |name| {
-                (name == "HOME").then(|| home.clone())
-            }) {
+            if let Some(cache) = cache_in(home) {
                 let images = cache.join("images");
                 if !directories.contains(&images) {
                     directories.push(images);
@@ -460,6 +457,29 @@ pub(super) fn image_caches() -> Vec<PathBuf> {
         directories
     };
     directories
+}
+
+/// The cache in the home directory `home`.
+#[cfg(unix)]
+fn cache_in(home: PathBuf) -> Option<PathBuf> {
+    let home = home.into_os_string();
+    super::prepare::cache_dir_in(std::env::consts::OS, |name| {
+        (name == "HOME").then(|| home.clone())
+    })
+}
+
+/// The cache in the home of the user who ran the command, the same one with
+/// `sudo` and without: Linux's `sudo` gives a run root's `HOME`.
+#[cfg(unix)]
+pub(crate) fn person_cache() -> Option<PathBuf> {
+    let invoker = super::elevation::is_administrator()
+        .then(|| std::env::var("SUDO_USER").ok())
+        .flatten()
+        .filter(|user| !user.is_empty() && user != "root");
+    match invoker {
+        Some(user) => cache_in(home_of(&user)?),
+        None => cache_in(std::env::var_os("HOME").map(PathBuf::from)?),
+    }
 }
 
 /// The home directory of the user `name`: `/etc/passwd`'s, or macOS's
