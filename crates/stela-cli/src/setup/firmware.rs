@@ -577,6 +577,9 @@ pub(super) fn prefetch_bundle(mount_image: &[u8], volume: Option<&Path>) -> Resu
     Ok(())
 }
 
+/// Downloads one file, showing its bytes on the progress line it is given.
+type Download<'a> = dyn FnMut(&Artifact, &Rc<Phase>) -> Result<Vec<u8>> + 'a;
+
 /// [`prefetch_bundle`] of `files` into `cache` through `download`, which is
 /// given the progress line to show the file under way on; the files
 /// `on_stick` already holds by hash are not downloaded. Returns how many
@@ -585,7 +588,7 @@ fn prefetch(
     files: &[(&Artifact, &Artifact)],
     cache: &Path,
     on_stick: Option<&Path>,
-    download: &mut dyn FnMut(&Artifact, &Rc<Phase>) -> Result<Vec<u8>>,
+    download: &mut Download<'_>,
 ) -> Result<usize> {
     let mut wanted: Vec<(&Artifact, String)> = Vec::new();
     for (object, notice) in files {

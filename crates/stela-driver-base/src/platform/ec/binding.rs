@@ -870,7 +870,11 @@ unsafe extern "C" fn region(
     // comes as 16 bytes through `value`. Linux's acpi_ec_space_handler takes
     // any `bits / 8` bytes one at a time; widths the EC can't move in one
     // transfer are done the same way here.
-    if width.is_multiple_of(8) && width != 0 && width <= 255 * 8 && !matches!(width, 8 | 16 | 32 | 64) {
+    if width.is_multiple_of(8)
+        && width != 0
+        && width <= 255 * 8
+        && !matches!(width, 8 | 16 | 32 | 64)
+    {
         let bytes = u64::from(width / 8);
         let data = value.cast::<u8>();
         let result = (0..bytes).try_for_each(|n| {
