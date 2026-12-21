@@ -50,7 +50,7 @@ pub fn open() -> Option<Guid> {
             let newest = boot_log::read_newest(
                 &mut *device,
                 32 * 1024,
-                stela_boot_core::running_record::enough,
+                |newest| stela_boot_core::running_record::enough(newest, running.boot),
             )
             .unwrap_or_default();
             crate::stop_record::keep_last_run(running, newest);
