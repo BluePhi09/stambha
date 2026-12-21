@@ -284,6 +284,9 @@ pub(crate) struct MockBackend {
     /// submitted copy of an image to its buffer fills from `image_bytes`,
     /// as the GPU would.
     pub(crate) host: BTreeMap<u64, Box<[u8]>>,
+    /// The bytes free in the backend's blocks, when a test has it count
+    /// what it holds of the driver: what fits them adds nothing.
+    pub(crate) free_places: Option<u64>,
 }
 
 impl MockBackend {
@@ -365,6 +368,20 @@ impl Backend for MockBackend {
         let id = self.id();
         self.live_memory.insert(id, bytes);
         Ok(Memory(id))
+    }
+    fn memory_held(&self) -> Option<u64> {
+        let live: u64 = self.live_memory.values().sum();
+        self.free_places
+            .map(|places| live + places + self.spare_bytes)
+    }
+    fn buffer_growth(&mut self, info: &BufferInfo, _: MemoryRequest) -> Result<u64> {
+        let places = self.free_places.unwrap_or(0);
+        Ok(if info.size <= places { 0 } else { info.size })
+    }
+    fn image_growth(&mut self, info: &ImageInfo, _: MemoryRequest) -> Result<u64> {
+        let size = self.image_requirements(info)?.size;
+        let places = self.free_places.unwrap_or(0);
+        Ok(if size <= places { 0 } else { size })
     }
     fn memory_heaps(&mut self) -> Vec<crate::metal::vulkan::backend::HeapUse> {
         self.heap_queries += 1;

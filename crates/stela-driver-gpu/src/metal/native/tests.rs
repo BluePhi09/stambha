@@ -441,7 +441,11 @@ fn only_small_single_heap_integrated_anv_devices_use_the_smaller_pools() {
         gpu.identity.driver_id = driver;
         assert!(!small_anv_heap(&gpu));
     }
+    // RADV's integrated GPU is one too, and only on a PC planned for low
+    // memory is any.
+    assert!(super::small_pools(&gpu, true) && !super::small_pools(&gpu, false));
     gpu.identity.driver_id = DriverId::IntelOpenSourceMesa;
+    assert!(super::small_pools(&gpu, true) && !super::small_pools(&gpu, false));
     gpu.memory.heaps.push(gpu.memory.heaps[0]);
-    assert!(!small_anv_heap(&gpu));
+    assert!(!small_anv_heap(&gpu) && !super::small_pools(&gpu, true));
 }

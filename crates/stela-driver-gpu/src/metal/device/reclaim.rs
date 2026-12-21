@@ -144,6 +144,7 @@ impl<B: Backend, C: Compiler> Device<B, C> {
             / 3;
         self.reclaiming(
             bytes,
+            |backend| backend.image_growth(info, request),
             |backend| backend.create_image(info, request),
             || {
                 let [width, height, depth] = info.extent;
@@ -163,6 +164,7 @@ impl<B: Backend, C: Compiler> Device<B, C> {
     ) -> Result<BufferAllocation> {
         self.reclaiming(
             info.size,
+            |backend| backend.buffer_growth(info, request),
             |backend| backend.create_buffer(info, request),
             || {
                 let place = if request.mapped { "mapped" } else { "device" };
@@ -180,6 +182,7 @@ impl<B: Backend, C: Compiler> Device<B, C> {
     ) -> Result<Memory> {
         self.reclaiming(
             bytes,
+            |_| Ok(bytes),
             |backend| backend.allocate_memory(bytes, request, memory_types),
             || format!("heap memory of {bytes} bytes"),
         )
@@ -188,19 +191,20 @@ impl<B: Backend, C: Compiler> Device<B, C> {
     fn reclaiming<T>(
         &mut self,
         bytes: u64,
+        growth: impl Fn(&mut B) -> Result<u64>,
         mut make: impl FnMut(&mut B) -> Result<T>,
         what: impl FnOnce() -> String,
     ) -> Result<T> {
-        let first = if self.over_cap() || self.share_refuses(bytes) {
-            Err(Error::OutOfMemory)
-        } else {
+        let first = if self.would_hold(bytes, &growth) {
             make(&mut self.backend)
+        } else {
+            Err(Error::OutOfMemory)
         };
         if !matches!(first, Err(Error::OutOfMemory)) || self.host_call_withdrawn() {
             return first;
         }
         let mut reclaimed = self.reclaim()?;
-        let mut made = if reclaimed.any() && self.would_hold(bytes) {
+        let mut made = if reclaimed.any() && self.would_hold(bytes, &growth) {
             make(&mut self.backend)
         } else {
             first
@@ -215,7 +219,7 @@ impl<B: Backend, C: Compiler> Device<B, C> {
             if retired.retired != 0 {
                 let more = retired.and(self.reclaim()?);
                 reclaimed = reclaimed.and(more);
-                if more.any() && self.would_hold(bytes) {
+                if more.any() && self.would_hold(bytes, &growth) {
                     made = make(&mut self.backend);
                     saved = made.is_ok();
                 }
@@ -241,9 +245,25 @@ impl<B: Backend, C: Compiler> Device<B, C> {
     }
 
     /// Whether neither a test build's cap nor the share refuses an
-    /// allocation of `bytes`.
-    fn would_hold(&mut self, bytes: u64) -> bool {
-        !self.over_cap() && !self.share_refuses(bytes)
+    /// allocation of `bytes`, which adds what `growth` says to the
+    /// backend's memory.
+    fn would_hold(&mut self, bytes: u64, growth: &impl Fn(&mut B) -> Result<u64>) -> bool {
+        !self.over_cap() && !self.share_refuses(bytes, growth)
+    }
+
+    /// Whether the share is counted in what the backend holds of the
+    /// driver, and not estimated: on a PC short of memory
+    /// ([`super::share::Budget::refuses_exact`]).
+    fn counts_exactly(&self) -> bool {
+        self.share.is_some_and(|budget| budget.tight) && self.backend.memory_held().is_some()
+    }
+
+    /// The device's own bytes as the share's budget counts them.
+    fn share_bytes(&self) -> u64 {
+        match self.backend.memory_held() {
+            Some(held) if self.counts_exactly() => held,
+            _ => self.own_bytes(),
+        }
     }
 
     /// Whether the call served now is made again when memory is short.
@@ -331,9 +351,18 @@ impl<B: Backend, C: Compiler> Device<B, C> {
     }
 
     /// Whether an integrated GPU's share of RAM would not hold an
-    /// allocation of `bytes` ([`super::share::refuses`]).
-    fn share_refuses(&mut self, bytes: u64) -> bool {
-        let own = self.own_bytes();
+    /// allocation of `bytes` ([`super::share::refuses`]), or, where it is
+    /// counted exactly, what `growth` says the allocation adds.
+    fn share_refuses(&mut self, bytes: u64, growth: &impl Fn(&mut B) -> Result<u64>) -> bool {
+        let own = self.share_bytes();
+        if self.counts_exactly() {
+            // What the driver cannot say fails in the allocation itself.
+            let more = growth(&mut self.backend).unwrap_or(bytes);
+            return self
+                .share
+                .as_mut()
+                .is_some_and(|budget| budget.refuses_exact(own, more));
+        }
         self.share
             .as_mut()
             .is_some_and(|budget| budget.refuses(own, bytes))
@@ -341,7 +370,7 @@ impl<B: Backend, C: Compiler> Device<B, C> {
 
     /// Tells the share that submission `serial` went to the GPU.
     pub(super) fn share_submitted(&mut self, serial: u64) {
-        let own = self.own_bytes();
+        let own = self.share_bytes();
         if let Some(budget) = &mut self.share {
             budget.submitted(serial, own);
         }
@@ -349,7 +378,7 @@ impl<B: Backend, C: Compiler> Device<B, C> {
 
     /// Tells the share what the GPU completed.
     pub(super) fn share_completed(&mut self) {
-        let (own, completed) = (self.own_bytes(), self.completed);
+        let (own, completed) = (self.share_bytes(), self.completed);
         if let Some(budget) = &mut self.share {
             budget.completed(completed, own);
         }
@@ -382,6 +411,15 @@ impl<B: Backend, C: Compiler> Device<B, C> {
     #[cfg(test)]
     pub(crate) fn share_memory(&mut self, probe: super::share::Probe) {
         self.share = Some(super::share::Budget::new(probe));
+    }
+
+    /// [`Self::share_memory`] on a PC short of memory.
+    #[cfg(test)]
+    pub(crate) fn share_low_memory(&mut self, probe: super::share::Probe) {
+        self.share = Some(super::share::Budget {
+            tight: true,
+            ..super::share::Budget::new(probe)
+        });
     }
 
     /// Holds the device to `bytes`, as a test build's cap does.

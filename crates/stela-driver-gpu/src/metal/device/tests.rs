@@ -4104,6 +4104,57 @@ fn a_device_on_a_share_refuses_what_the_share_would_not_hold() {
         .unwrap();
 }
 
+/// butler.nn's 8 GB PC as its wallpaper was refused (1598 s): Linux at 1196
+/// of 1414 MiB. The estimate refuses 38 MiB more; counted exactly it is
+/// made. With the share nearly full a buffer that fits a free place of the
+/// backend's blocks is still made, and the wallpaper is once the backend
+/// gives an empty block back.
+#[test]
+fn an_8_gb_pcs_device_counts_the_places_its_blocks_have() {
+    use super::share::ShareState;
+    fn state(held: u64) -> Option<ShareState> {
+        Some(ShareState {
+            held: held << 20,
+            limit: 1414 << 20,
+        })
+    }
+    // As many texels as 3454x2160 with its 12 levels.
+    let wallpaper = TextureDescriptor {
+        width: 3454,
+        height: 2880,
+        ..texture(PixelFormat::Bgra8Unorm, TextureUsage::SHADER_READ)
+    };
+    let low = || {
+        let mut backend = MockBackend::new();
+        backend.free_places = Some(30 << 20);
+        backend.spare_bytes = 64 << 20;
+        device_on(backend)
+    };
+    let mut before = device_on(MockBackend::new());
+    before.share_memory(|| state(1196));
+    assert_eq!(before.new_texture(&wallpaper), Err(Error::OutOfMemory));
+    let mut device = low();
+    device.share_low_memory(|| state(1196));
+    device.new_texture(&wallpaper).unwrap();
+    assert_eq!(device.memory().out_of_memory, 0);
+
+    let mut device = low();
+    device.share_low_memory(|| state(1326));
+    device
+        .new_buffer(8 << 20, options(StorageMode::Private))
+        .unwrap();
+    let running = submit(&mut device);
+    complete(&mut device, running);
+    assert_eq!(device.memory().out_of_memory, 0);
+    device.new_texture(&wallpaper).unwrap();
+    let note = device.take_memory_note().unwrap();
+    assert!(
+        note.contains(" spare_blocks=64M and tried again, which succeeded"),
+        "{note}"
+    );
+    assert_eq!(device.new_texture(&wallpaper), Err(Error::OutOfMemory));
+}
+
 /// Guest RAM the device imports is the guest's own pages and takes none of
 /// the share, before and after a buffer takes it: IOSurfaces and no-copy
 /// buffers of twice the share leave its whole room, where they were counted
