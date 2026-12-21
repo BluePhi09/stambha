@@ -976,3 +976,45 @@ fn a_lookup_waits_for_a_lost_lease_and_then_uses_the_cached_address() {
         "{notes:?}"
     );
 }
+
+/// GitHub #162: a Wi-Fi link that came back on another network asks for an
+/// address there; until it has one the stack says it has none.
+#[test]
+fn a_link_on_another_network_asks_for_a_new_lease() {
+    let (mut stack, answering, _) = dhcpd(true);
+    assert!(!stack.addressed());
+    stack.dhcp().unwrap();
+    assert!(stack.addressed());
+    let address = IpAddress::Ipv4(SERVER_IP);
+    let now = stack.now().unwrap();
+    stack
+        .resolved
+        .push((String::from("gs.example"), address, now));
+    answering.set(false);
+    stack.renew();
+    stack.poll().unwrap();
+    assert!(!stack.addressed());
+    assert!(stack.resolved.is_empty());
+    answering.set(true);
+    while !stack.addressed() {
+        stack.poll().unwrap();
+    }
+    assert!(stack.config().is_some());
+}
+
+/// GitHub #162: polling alone, with no request, renews a lease before it
+/// ends, over an hour's lease and more.
+#[test]
+fn polling_alone_keeps_the_lease() {
+    let (mut stack, _, clock) = dhcpd(true);
+    stack.dhcp().unwrap();
+    stack.take_notes();
+    let end = clock.0.get() + 2 * 3_600_000_000;
+    while clock.0.get() < end {
+        clock.0.set(clock.0.get() + 1_000_000);
+        stack.poll().unwrap();
+        assert!(stack.addressed());
+    }
+    let notes = stack.take_notes();
+    assert!(!notes.iter().any(|note| note.contains("lost")), "{notes:?}");
+}

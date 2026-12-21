@@ -2786,6 +2786,10 @@ fn prepare_restore(
             signer,
             fdr_storage,
             network: proxy_network,
+            kept: host_network
+                .as_ref()
+                .and_then(|network| network.as_ref().ok())
+                .cloned(),
             signing_network: matches!(host_network, Some(Ok(_))),
         },
     )

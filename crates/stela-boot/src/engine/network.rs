@@ -24,7 +24,7 @@ use core::{
     cell::{Cell, RefCell},
     mem::ManuallyDrop,
 };
-use stela_boot_core::network_link;
+use stela_boot_core::network_link::{self, LinkStep, LinkWait, Search};
 use stela_contracts::refuse;
 use stela_drivers::{
     Clock,
@@ -81,6 +81,19 @@ impl Links {
             carriers = devices.iter_mut().map(|device| device.carrier()).collect();
         });
         carriers
+    }
+
+    /// Poll the Wi-Fi adapters, whose keepers scan and join only then.
+    fn poll_wireless(&mut self) {
+        if !self.devices.iter().any(|device| device.wireless()) {
+            return;
+        }
+        let devices = &mut self.devices;
+        in_loader_root(self.root, || {
+            for device in devices.iter_mut().filter(|device| device.wireless()) {
+                device.carrier();
+            }
+        });
     }
 
     /// Let the USB adapters that left the bus go ([`Adapter::gone`]).
@@ -295,6 +308,12 @@ impl RootLink {
         Some(notices)
     }
 
+    /// The Wi-Fi network the adapter is on, none for a wired one: memory
+    /// only, no register.
+    fn network(&self) -> Option<Vec<u8>> {
+        self.device.association().map(|network| network.ssid)
+    }
+
     /// [`Link::adopt_station`] for a service turn, as
     /// [`Self::transmit_now`].
     fn adopt_now(&mut self, mac: Mac) -> Option<bool> {
@@ -445,7 +464,39 @@ pub struct HostNetwork {
     security: Result<Arc<stela_tls::ClientConfig>, TlsUnavailable>,
     /// The address and adapter, for the screen.
     description: String,
+    clock: Clock,
+    fixed: Fixed,
+    /// The adapter is a Wi-Fi chip, whose link comes back by itself.
+    wireless: bool,
+    /// The network left the adapter it opened on ([`Self::move_on`]).
+    moved: bool,
+    /// The adapters it left, still started: dropping one can take long, and
+    /// the network may go back to it.
+    left: Vec<RootLink>,
+    /// The search for another adapter, for a request that waits.
+    search: Search,
+    /// The transfers open on the stack, which end with it.
+    transfers: usize,
+    /// When the stack was last polled, for [`Self::keep_due`].
+    polled: u64,
+    /// The link's carrier at its last look, and when that was.
+    up: bool,
+    looked: u64,
+    /// The Wi-Fi network the address is on.
+    joined: Option<Vec<u8>>,
+    /// The last failure of a poll nothing asked for, logged once.
+    failing: Option<NetError>,
 }
+
+/// The addresses `--ipv4` and `--dns` set, for each stack the network runs.
+struct Fixed {
+    ipv4: Option<stela_boot_core::options::StaticIpv4>,
+    gateway: Option<core::net::Ipv4Addr>,
+    dns: Vec<core::net::IpAddr>,
+}
+
+/// How often [`HostNetwork::look`] reads the link's carrier.
+const LOOK_MILLIS: u64 = 100;
 
 impl HostNetwork {
     /// Try each native adapter, those with carrier first, until DHCPv4 or
@@ -555,10 +606,28 @@ impl HostNetwork {
                         .map(alloc::string::ToString::to_string)
                         .collect();
                     let description = format!("{} on adapter {location}", addresses.join(", "));
+                    let joined = stack.link_mut().network();
+                    let now = output::now();
                     return Ok(Self {
                         stack,
                         description,
                         security,
+                        clock,
+                        fixed: Fixed {
+                            ipv4: options.ipv4,
+                            gateway: options.ipv4_gateway,
+                            dns: options.dns.clone(),
+                        },
+                        wireless,
+                        moved: false,
+                        left: Vec::new(),
+                        search: Search::Idle,
+                        transfers: 0,
+                        polled: now,
+                        up: true,
+                        looked: now,
+                        joined,
+                        failing: None,
                     });
                 }
                 Err(error) => {
@@ -638,6 +707,7 @@ impl HostNetwork {
         let mut carriers = links.carriers();
         let start = output::now();
         let (mut looked, mut tried, mut shown) = (start, start, u64::MAX);
+        let mut polled = start;
         loop {
             let waited = output::millis_since(start);
             if waited >= WAIT_MS {
@@ -664,6 +734,12 @@ impl HostNetwork {
                     link.location()
                 ));
                 links.devices.insert(0, link);
+            }
+            // A Wi-Fi network that comes back joins again only while its
+            // chip is polled steadily, not at each look.
+            if !open && output::millis_since(polled) >= network_link::keep_every_ms(true, false) {
+                polled = output::now();
+                links.poll_wireless();
             }
             if !open && output::millis_since(looked) >= WAIT_LOOK_MS {
                 looked = output::now();
@@ -700,6 +776,233 @@ impl HostNetwork {
         &self.description
     }
 
+    /// Whether the host service is to poll the network now ([`Self::keep`]):
+    /// not while its transfers do.
+    pub fn keep_due(&self) -> bool {
+        let steady = self.waits() || !self.stack.addressed();
+        output::millis_since(self.polled) >= network_link::keep_every_ms(steady, self.transfers > 0)
+    }
+
+    /// Keep the network alive between the requests that use it: its Wi-Fi
+    /// link's keeper answers the access point and joins again after a drop,
+    /// and DHCP renews its lease, only when polled. The restore asks Apple
+    /// for signatures about 15 minutes after the network opened, and again
+    /// between a request's attempts.
+    ///
+    /// The host service calls it, which one processor at a time holds, so it
+    /// never runs beside a request. `guest` is macOS's network, whose
+    /// adapter a request that waits may move to ([`Self::move_on`]).
+    pub fn keep(&mut self, guest: Option<&mut GuestNetwork>) {
+        self.look();
+        if self.search == Search::Asked {
+            self.search = match self.ready() {
+                true => Search::Idle,
+                false => match self.move_on(guest) {
+                    true => Search::Found,
+                    false => Search::Nowhere,
+                },
+            };
+        }
+        self.polled = output::now();
+        // A link without carrier is said by `look`; another failure once.
+        if let Err(error) = self.stack.poll()
+            && error != NetError::NoCarrier
+            && self.failing.as_ref() != Some(&error)
+        {
+            output::arguments(format_args!(
+                "NETWORK adapter {} while unused: {error}\n",
+                self.stack.link_mut().device.location()
+            ));
+            self.failing = Some(error);
+        }
+        for note in self.stack.take_notes() {
+            output::arguments(format_args!(
+                "NETWORK adapter {} {note}\n",
+                self.stack.link_mut().device.location()
+            ));
+        }
+    }
+
+    /// The link's carrier, read every [`LOOK_MILLIS`] and as it was while
+    /// another processor is inside the host drivers. Each change is logged,
+    /// a loss with the adapter's own state, and so are the Wi-Fi keeper's
+    /// notices. A link that joined another network has its address asked
+    /// for anew, unless a transfer still uses the old one.
+    fn look(&mut self) -> bool {
+        if output::millis_since(self.looked) < LOOK_MILLIS {
+            return self.up;
+        }
+        let link = self.stack.link_mut();
+        let Some(up) = link.carrier_now() else {
+            return self.up;
+        };
+        self.looked = output::now();
+        for notice in link.notices_now().unwrap_or_default() {
+            output::arguments(format_args!("HOST Wi-Fi NOTICE {notice}\n"));
+        }
+        if up != self.up {
+            self.up = up;
+            let state = match up {
+                true => None,
+                false => link.diagnostic_now().flatten(),
+            };
+            output::arguments(format_args!(
+                "NETWORK adapter {} link {}{}\n",
+                link.device.location(),
+                if up { "up" } else { "down" },
+                state.map_or(String::new(), |state| format!(": {state}"))
+            ));
+        }
+        if up
+            && self.transfers == 0
+            && let Some(network) = link.network()
+        {
+            if self.joined.as_ref().is_some_and(|joined| *joined != network) {
+                output::arguments(format_args!(
+                    "NETWORK adapter {} joined another network: asking for an address there\n",
+                    link.device.location()
+                ));
+                self.stack.renew();
+            }
+            self.joined = Some(network);
+        }
+        up
+    }
+
+    /// Whether a request waits for the link and its address
+    /// (`network_link::LinkWait`): a Wi-Fi link's, or an adapter's the
+    /// network moved to. The wired adapter it opened on is asked at once, as
+    /// it always was.
+    fn waits(&self) -> bool {
+        self.wireless || self.moved
+    }
+
+    /// Whether a request can go out now.
+    fn ready(&mut self) -> bool {
+        self.look() && (!self.waits() || self.stack.addressed())
+    }
+
+    /// How long a request that waits gives the link: its carrier's wait,
+    /// and DHCP's too once it is up.
+    fn patience_ms(&mut self) -> u64 {
+        if !self.waits() {
+            return 0;
+        }
+        let address = match self.up {
+            true => stela_runtime::net::stack::DHCP_WAIT_US,
+            false => 0,
+        };
+        self.stack
+            .link_mut()
+            .carrier_wait_us()
+            .saturating_add(address)
+            / 1000
+    }
+
+    /// Why a request that waited in vain failed.
+    fn missing(&self) -> NetError {
+        match self.up {
+            true => NetError::Dhcp("no address since the link came up"),
+            false => NetError::NoCarrier,
+        }
+    }
+
+    /// The search's last word, given once.
+    fn take_search(&mut self) -> Search {
+        match self.search {
+            Search::Asked => Search::Asked,
+            _ => core::mem::take(&mut self.search),
+        }
+    }
+
+    /// Move to another started adapter that has a link: one macOS's network
+    /// holds, which the installer needs none of, else one this network left
+    /// (a Wi-Fi chip may join again). DHCP goes on as the network is polled.
+    /// Whether it moved; never while a transfer is open.
+    fn move_on(&mut self, guest: Option<&mut GuestNetwork>) -> bool {
+        let mut seed = [0u8; 8];
+        if self.transfers != 0 || crate::random::fill(&mut seed).is_err() {
+            return false;
+        }
+        let Some(link) = guest
+            .and_then(GuestNetwork::lend)
+            .or_else(|| self.take_left())
+        else {
+            return false;
+        };
+        let wireless = link.device.wireless();
+        let location = String::from(link.device.location());
+        let ticking = Ticking {
+            clock: self.clock,
+            cut: Rc::new(network_link::Cut::new(false, 0)),
+        };
+        let mut stack = match Stack::new(link, ticking, u64::from_le_bytes(seed)) {
+            Ok(stack) => stack,
+            Err(error) => {
+                output::arguments(format_args!(
+                    "NETWORK adapter {location} not taken: {error}\n"
+                ));
+                return false;
+            }
+        };
+        if let Err(error) = self.fixed.set(&mut stack) {
+            output::arguments(format_args!(
+                "NETWORK adapter {location} not taken: {error}\n"
+            ));
+            self.left.push(stack.into_link());
+            return false;
+        }
+        let mut old = core::mem::replace(&mut self.stack, stack).into_link();
+        let state = old
+            .diagnostic_now()
+            .flatten()
+            .unwrap_or_else(|| String::from("-"));
+        output::arguments(format_args!(
+            "NETWORK moved to adapter {location} from {}, whose link did not come back: {state}\n",
+            old.device.location()
+        ));
+        self.left.push(old);
+        self.description = format!("adapter {location}");
+        (self.wireless, self.moved) = (wireless, true);
+        // Its link is looked at, and logged, at the next service.
+        (self.up, self.looked) = (false, 0);
+        (self.joined, self.failing) = (None, None);
+        true
+    }
+
+    /// An adapter this network left that has a link now, or is a Wi-Fi chip.
+    fn take_left(&mut self) -> Option<RootLink> {
+        let index = self
+            .left
+            .iter_mut()
+            .position(|link| link.device.wireless() || link.carrier_now() == Some(true))?;
+        Some(self.left.remove(index))
+    }
+
+    /// The link, its address, its frames and the adapter's own state, for a
+    /// request that was refused.
+    fn log_state(&mut self, when: &str) {
+        let (up, addressed) = (self.up, self.stack.addressed());
+        let link = self.stack.link_mut();
+        let state = link
+            .diagnostic_now()
+            .flatten()
+            .unwrap_or_else(|| String::from("-"));
+        output::arguments(format_args!(
+            "NETWORK adapter {} {when}: link={} address={addressed} frames sent={} received={} state: {state}\n",
+            link.device.location(),
+            if up { "up" } else { "down" },
+            link.frames.sent.get(),
+            link.frames.received.get()
+        ));
+    }
+
+    /// The adapter's slowest step of its own since the last call
+    /// (`Link::slowest_step`), for a service turn that ran long.
+    pub fn slowest_step(&mut self) -> Option<(&'static str, u64)> {
+        self.stack.link_mut().device.slowest_step()
+    }
+
     /// The connectivity check's POST (`--network-check`), waiting for its
     /// response. Redirects keep the full resulting URL and can never
     /// downgrade an HTTPS hop.
@@ -733,8 +1036,10 @@ impl HostNetwork {
         content_type: &str,
         body: &[u8],
     ) -> Result<HttpPost, NetError> {
+        self.polled = output::now();
         self.stack
             .open_post(url, headers, content_type, body, self.security.clone())
+            .inspect(|_| self.transfers += 1)
             .inspect_err(|error| {
                 output::arguments(format_args!(
                     "NETWORK POST {url} refused: {error}
@@ -746,6 +1051,7 @@ impl HostNetwork {
     /// The POST's response body once it has arrived, `None` while it is on
     /// its way.
     pub fn read_post(&mut self, post: &mut HttpPost) -> Result<Option<Vec<u8>>, NetError> {
+        self.polled = output::now();
         let result = self.stack.read_post(post);
         let url = post.url();
         match &result {
@@ -765,6 +1071,7 @@ impl HostNetwork {
     }
 
     pub fn close_post(&mut self, post: HttpPost) {
+        self.transfers = self.transfers.saturating_sub(1);
         self.stack.close_post(post);
     }
 
@@ -784,21 +1091,26 @@ impl HostNetwork {
         last: u64,
         etag: &str,
     ) -> Result<HttpTransfer, NetError> {
-        self.stack.open_http(
-            url,
-            HttpRequest::range(first, last, Some(etag)),
-            DOWNLOAD_BUFFER,
-            self.security.clone(),
-        )
+        self.polled = output::now();
+        self.stack
+            .open_http(
+                url,
+                HttpRequest::range(first, last, Some(etag)),
+                DOWNLOAD_BUFFER,
+                self.security.clone(),
+            )
+            .inspect(|_| self.transfers += 1)
     }
     pub fn read_download(
         &mut self,
         transfer: &mut HttpTransfer,
         take: impl FnMut(&[u8], bool) -> Result<bool, NetError>,
     ) -> Result<bool, NetError> {
+        self.polled = output::now();
         self.stack.read_http(transfer, take)
     }
     pub fn close_download(&mut self, transfer: HttpTransfer) {
+        self.transfers = self.transfers.saturating_sub(1);
         self.stack.close_http(transfer);
     }
 
@@ -817,6 +1129,7 @@ impl HostNetwork {
     }
 
     pub fn close(&mut self, transfer: Transfer) {
+        self.transfers = self.transfers.saturating_sub(1);
         self.stack.close(transfer);
     }
 
@@ -848,7 +1161,10 @@ impl HostNetwork {
 
     /// Opens one opaque TCP stream for the restore reverse proxy.
     pub fn connect(&mut self, host: &str, port: u16) -> Result<Transfer, NetError> {
-        self.stack.open_raw(host, port, RELAY_BUFFER)
+        self.polled = output::now();
+        self.stack
+            .open_raw(host, port, RELAY_BUFFER)
+            .inspect(|_| self.transfers += 1)
     }
 
     /// Sends caller-kept opaque bytes, returning zero under backpressure.
@@ -857,6 +1173,7 @@ impl HostNetwork {
         transfer: &mut Transfer,
         bytes: &[u8],
     ) -> Result<usize, NetError> {
+        self.polled = output::now();
         self.stack.write(transfer, bytes)
     }
 
@@ -867,7 +1184,20 @@ impl HostNetwork {
         transfer: &mut Transfer,
         take: impl FnMut(&[u8], bool) -> Result<bool, NetError>,
     ) -> Result<bool, NetError> {
+        self.polled = output::now();
         self.stack.read(transfer, take)
+    }
+}
+
+impl Fixed {
+    fn set(&self, stack: &mut Stack<RootLink, Ticking>) -> Result<(), NetError> {
+        if let Some(ipv4) = self.ipv4 {
+            stack.set_ipv4(ipv4.address, ipv4.prefix, self.gateway)?;
+        }
+        if !self.dns.is_empty() {
+            stack.set_dns(&self.dns)?;
+        }
+        Ok(())
     }
 }
 
@@ -880,13 +1210,21 @@ pub struct Shared(pub Rc<RefCell<HostNetwork>>);
 /// The restore client's way to Apple's signing service (TSS): one POST
 /// at a time, moved along by each host service without waiting, so no
 /// guest processor stalls while Apple answers. A transient failure is asked
-/// again after a pause ([`Backoff`]), waited out across service steps.
+/// again after a pause ([`Backoff`]), waited out across service steps. A
+/// Wi-Fi link that dropped gets the time to join again first, polled by
+/// [`HostNetwork::keep`], and then another adapter is looked for
+/// ([`LinkWait`]): the pauses alone end before a join does.
 pub struct Signing {
     network: Shared,
     /// The POST in flight and the body it sends.
     exchange: Option<(Vec<u8>, HttpPost)>,
     /// The body whose last attempt failed, and when it is tried again.
     retry: Option<(Vec<u8>, Backoff)>,
+    /// The request's wait for the network's link.
+    link: LinkWait,
+    /// Whether the adapter's state was logged for this request's first
+    /// refusal or wait.
+    described: bool,
     /// The counter origin of the retry clock.
     origin: u64,
     /// Whether a request has gone to the network yet (said once on serial).
@@ -899,6 +1237,8 @@ impl Signing {
             network,
             exchange: None,
             retry: None,
+            link: LinkWait::default(),
+            described: false,
             origin: output::now(),
             announced: false,
         }
@@ -934,6 +1274,35 @@ fn retry_after(
     }
 }
 
+/// After `network` refused an attempt at `body` with `error`, the first time
+/// with the adapter's state: a request whose link went is made again once
+/// the link is back, a few times without counting ([`LinkWait::forgive`]);
+/// any other as [`retry_after`] says.
+fn refused(
+    network: &mut HostNetwork,
+    link: &mut LinkWait,
+    described: &mut bool,
+    retry: &mut Option<(Vec<u8>, Backoff)>,
+    body: &[u8],
+    error: NetError,
+    now_ms: u64,
+) -> stela_runtime::restore::Result<Option<Vec<u8>>> {
+    // The link as it is now, not at its last look.
+    network.looked = 0;
+    let up = network.look();
+    if !core::mem::replace(described, true) {
+        network.log_state("at the first refused signing request");
+    }
+    let dropped = !up || error == NetError::NoCarrier;
+    if network.waits() && dropped && error.retryable() && link.forgive() {
+        output::arguments(format_args!(
+            "TSS WAIT the link went during the request, made again once it is back: {error}\n"
+        ));
+        return Ok(None);
+    }
+    retry_after(retry, body, error, now_ms)
+}
+
 impl stela_runtime::restore::tss::Transport for Signing {
     fn exchange(
         &mut self,
@@ -954,8 +1323,35 @@ impl stela_runtime::restore::tss::Transport for Signing {
         if let Some((sent, backoff)) = &self.retry {
             if sent != body {
                 self.retry = None;
+                self.link = LinkWait::default();
+                self.described = false;
             } else if !backoff.ready(now_ms) {
                 return Ok(None);
+            }
+        }
+        // The wired adapter the network opened on is asked first, and left
+        // for another only after that failed with its link down.
+        let waits = network.waits();
+        if self.exchange.is_none() && (waits || self.retry.is_some()) {
+            let ready = network.ready();
+            let patience = network.patience_ms();
+            let search = network.take_search();
+            match self.link.step(now_ms, ready, patience, search) {
+                LinkStep::Go => {}
+                LinkStep::Wait => {
+                    if !core::mem::replace(&mut self.described, true) {
+                        network.log_state("not ready for a signing request, which waits for it");
+                    }
+                    return Ok(None);
+                }
+                LinkStep::Search => {
+                    network.search = Search::Asked;
+                    return Ok(None);
+                }
+                LinkStep::Fail if !waits => {}
+                LinkStep::Fail => {
+                    return retry_after(&mut self.retry, body, network.missing(), now_ms);
+                }
             }
         }
         let (_, post) = match &mut self.exchange {
@@ -970,7 +1366,17 @@ impl stela_runtime::restore::tss::Transport for Signing {
                 let url = format!("http://{host}{path}");
                 match network.open_post(&url, headers, content_type, body) {
                     Ok(post) => self.exchange.insert((body.to_vec(), post)),
-                    Err(error) => return retry_after(&mut self.retry, body, error, now_ms),
+                    Err(error) => {
+                        return refused(
+                            &mut network,
+                            &mut self.link,
+                            &mut self.described,
+                            &mut self.retry,
+                            body,
+                            error,
+                            now_ms,
+                        );
+                    }
                 }
             }
         };
@@ -981,9 +1387,19 @@ impl stela_runtime::restore::tss::Transport for Signing {
         let (_, post) = self.exchange.take().unwrap();
         network.close_post(post);
         match result {
-            Err(error) => retry_after(&mut self.retry, body, error, now_ms),
+            Err(error) => refused(
+                &mut network,
+                &mut self.link,
+                &mut self.described,
+                &mut self.retry,
+                body,
+                error,
+                now_ms,
+            ),
             answer => {
                 self.retry = None;
+                self.link = LinkWait::default();
+                self.described = false;
                 answer.map_err(|error| {
                     stela_runtime::restore::Error::Transport(refuse!(
                         "signing request: {error}",
@@ -1545,6 +1961,44 @@ impl GuestNetwork {
             up_since: None,
             refused: false,
         });
+    }
+
+    /// A wired adapter with a link, for the install's own network whose
+    /// link did not come back ([`HostNetwork::move_on`]): a spare, else
+    /// macOS's own, which leaves macOS a port with no cable. The installer
+    /// macOS runs then asks for its signatures through the host alone. None
+    /// while another processor is inside the host drivers.
+    fn lend(&mut self) -> Option<RootLink> {
+        let wired_up = |link: &mut RootLink| {
+            !link.device.wireless() && link.carrier_now() == Some(true)
+        };
+        if let Some(index) = self
+            .spares
+            .iter_mut()
+            .position(|spare| wired_up(&mut spare.link))
+        {
+            return Some(self.spares.remove(index).link);
+        }
+        if !wired_up(&mut self.link) {
+            return None;
+        }
+        let port = RootLink::new(
+            Adapter::Absent(Absent(self.guest_mac)),
+            self.link.root,
+            None,
+        );
+        let link = core::mem::replace(&mut self.link, port);
+        output::arguments(format_args!(
+            "GUEST NETWORK host adapter {} given to the install's own network\n",
+            link.device.location()
+        ));
+        // The port's carrier is looked at, and logged, at the next turn.
+        self.carrier = None;
+        self.down_since = Some(output::millis_since(self.opened));
+        self.up_since = None;
+        self.longest_step = None;
+        self.unsent.clear();
+        Some(link)
     }
 
     /// Serve the guest's native Wi-Fi chip, when the board presents it,

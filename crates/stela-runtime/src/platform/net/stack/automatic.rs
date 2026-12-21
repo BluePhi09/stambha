@@ -81,6 +81,12 @@ impl<L: Link, C: Clock> Stack<L, C> {
     pub(super) fn ipv6_native_ready(&self) -> bool {
         self.ipv6_admitted(|address| !unique_local(address) && !transition(address))
     }
+    /// Whether the interface has an address that reaches past its link: an
+    /// IPv4 lease or address set by hand, or an admitted IPv6 one with a
+    /// default route.
+    pub fn addressed(&self) -> bool {
+        self.config.is_some() || self.ipv6_ready()
+    }
     /// Lines for the adapter's log once [`Self::automatic`] gave it an
     /// address: the DHCPv4 exchange when it has no IPv4 lease, so a log of
     /// an IPv6-only start says whether any offer came; and, when the
