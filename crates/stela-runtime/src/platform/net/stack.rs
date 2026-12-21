@@ -440,6 +440,17 @@ impl<L: Link, C: Clock> Stack<L, C> {
                 .is_some_and(|at| now.saturating_sub(at) < DHCP_WAIT_US)
     }
 
+    /// The link joined another network: ask DHCP for an address there and
+    /// forget the names looked up. The next [`Self::poll`] drops the old
+    /// lease. An address set by hand stays, and IPv6 follows the new
+    /// network's router advertisements.
+    pub fn renew(&mut self) {
+        if let Some(dhcp) = self.dhcp {
+            self.sockets.get_mut::<dhcpv4::Socket>(dhcp).reset();
+        }
+        self.resolved.clear();
+    }
+
     /// Gives the interface `address`/`prefix` and the default router
     /// `router` by hand instead of by DHCP. IPv6 autoconfiguration goes on.
     pub fn set_ipv4(
