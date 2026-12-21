@@ -1672,6 +1672,8 @@ pub(super) struct Heartbeat {
     pub(super) pe_counts: Vec<parallel::Counts>,
     /// The host package's energy counter at the last beat (`PES CLOCK`).
     pub(super) package_energy: stela_boot_core::host_clock::PackageEnergy,
+    /// This core's SMI count at the last beat, where it has one.
+    pub(super) smis: Option<u64>,
     /// `HOST CLOCK ALL BUSY` was written.
     pub(super) all_busy_written: bool,
     /// The shared count at the last beat, 0 before the first.
@@ -1770,6 +1772,7 @@ impl Heartbeat {
             retired: machine.retired_instructions(),
             pe_counts: parallel::counts(machine),
             package_energy: stela_boot_core::host_clock::PackageEnergy::new(),
+            smis: host::pmu::smi_count(),
             all_busy_written: false,
             clock_count: 0,
             lock_waits: ([0; Call::ALL.len()], 0),
@@ -2843,6 +2846,17 @@ impl Heartbeat {
                             least
                         )
                     ));
+                }
+            }
+            if let Some(count) = host::pmu::smi_count() {
+                let before = self.smis.replace(count);
+                if let Some(line) = before.and_then(|before| {
+                    stela_boot_core::smi::taken_line(
+                        stela_boot_core::smi::taken(before, count),
+                        (u128::from(elapsed) * 1000 / u128::from(tsc_hz.max(1))) as u64,
+                    )
+                }) {
+                    output::arguments(format_args!("{line}"));
                 }
             }
             // This core's package: one RAPL counter read a beat.
