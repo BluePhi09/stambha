@@ -274,6 +274,11 @@ pub struct Table {
     /// `HD()` node names it), so [`encode`] keeps each partition in its
     /// entry: a rewrite that moved one would renumber it.
     pub slots: Vec<u32>,
+    /// The whole name field of each partition as [`parse_entries`] read it,
+    /// by its GUID; empty for a table made in memory. A system may leave old
+    /// bytes after a name's end (Windows does), and [`encode`] writes them
+    /// back: an entry that stays keeps every byte.
+    pub names: Vec<(Guid, [u8; NAME_BYTES])>,
 }
 
 /// Tables are equal when they put the same partitions in the same entries:
@@ -289,6 +294,16 @@ impl PartialEq for Table {
 impl Eq for Table {}
 
 impl Table {
+    /// The name field `partition` was read with, if it still has that name.
+    fn name_field(&self, partition: &Partition) -> Option<&[u8; NAME_BYTES]> {
+        self.names
+            .iter()
+            .find(|(guid, field)| {
+                *guid == partition.unique_guid && name_of(field) == partition.name
+            })
+            .map(|(_, field)| field)
+    }
+
     /// The entry partition `index` is in.
     pub fn slot(&self, index: usize) -> u32 {
         match self.slots.get(index) {
@@ -325,6 +340,19 @@ impl Table {
 
 /// The IEEE CRC-32 of GPT headers and entry arrays.
 pub use stela_contracts::crc::crc32_ieee as crc32;
+
+/// Bytes of an entry's name: 36 UTF-16 units, from byte 56 on.
+const NAME_BYTES: usize = 72;
+
+/// The name a name field holds, up to its NUL.
+fn name_of(field: &[u8]) -> String {
+    let units: Vec<u16> = field
+        .chunks(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .take_while(|&u| u != 0)
+        .collect();
+    String::from_utf16_lossy(&units)
+}
 
 fn guid_at(bytes: &[u8], at: usize) -> Guid {
     Guid(array(bytes, at))
@@ -409,6 +437,7 @@ pub fn parse_entries(info: &HeaderInfo, bytes: &[u8]) -> Result<Table, PayloadEr
     }
     let mut partitions = Vec::new();
     let mut slots = Vec::new();
+    let mut names = Vec::new();
     for (slot, entry) in bytes[..length]
         .chunks(info.entry_bytes as usize)
         .enumerate()
@@ -417,18 +446,14 @@ pub fn parse_entries(info: &HeaderInfo, bytes: &[u8]) -> Result<Table, PayloadEr
         if type_guid.is_zero() {
             continue;
         }
-        let units: Vec<u16> = entry[56..128]
-            .chunks(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
-            .take_while(|&u| u != 0)
-            .collect();
+        let name = &entry[56..56 + NAME_BYTES];
         let partition = Partition {
             type_guid,
             unique_guid: guid_at(entry, 16),
             first_lba: le64(entry, 32),
             last_lba: le64(entry, 40),
             attributes: le64(entry, 48),
-            name: String::from_utf16_lossy(&units),
+            name: name_of(name),
         };
         if partition.last_lba < partition.first_lba {
             return Err(PayloadError::Disk("GPT entry ends before it starts"));
@@ -436,6 +461,7 @@ pub fn parse_entries(info: &HeaderInfo, bytes: &[u8]) -> Result<Table, PayloadEr
         if partition.first_lba < info.first_usable || partition.last_lba > info.last_usable {
             return Err(PayloadError::Disk("GPT entry outside the usable range"));
         }
+        names.push((partition.unique_guid, array(entry, 56)));
         partitions.push(partition);
         slots.push(slot as u32);
     }
@@ -443,6 +469,7 @@ pub fn parse_entries(info: &HeaderInfo, bytes: &[u8]) -> Result<Table, PayloadEr
         disk_guid: info.disk_guid,
         partitions,
         slots,
+        names,
     })
 }
 
@@ -715,6 +742,7 @@ pub fn plan(
             disk_guid: Guid::from_entropy(entropy()),
             partitions: Vec::new(),
             slots: Vec::new(),
+            names: Vec::new(),
         },
     };
     let fixed = [
@@ -879,6 +907,10 @@ fn entry_array(table: &Table, usable: Usable) -> Result<(Vec<u8>, u32), PayloadE
         slot[32..40].copy_from_slice(&partition.first_lba.to_le_bytes());
         slot[40..48].copy_from_slice(&partition.last_lba.to_le_bytes());
         slot[48..56].copy_from_slice(&partition.attributes.to_le_bytes());
+        if let Some(field) = table.name_field(partition) {
+            slot[56..56 + NAME_BYTES].copy_from_slice(field);
+            continue;
+        }
         // At most 35 of the 36 UTF-16 units, so the name keeps the
         // terminating NUL UEFI specifies.
         for (unit, out) in partition

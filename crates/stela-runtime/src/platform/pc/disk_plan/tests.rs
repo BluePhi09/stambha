@@ -261,6 +261,7 @@ fn layout(block: u64) -> Table {
             ),
         ],
         slots: vec![0, 1, 2, 4, 5],
+        names: Default::default(),
     }
 }
 
@@ -554,6 +555,7 @@ fn table_of(partitions: Vec<Partition>) -> Table {
         disk_guid: guid(DISK),
         partitions,
         slots: Vec::new(),
+        names: Default::default(),
     }
 }
 
@@ -1798,6 +1800,25 @@ fn a_disk_each_tool_partitioned_takes_macos() {
         assert!(first >= 2 + 16384 / block && last == blocks - 2 - 16384 / block);
         installs_beside(disk, what);
     }
+}
+
+#[test]
+fn a_disk_with_old_bytes_after_a_partitions_name_takes_macos() {
+    // A Windows disk whose "Basic data partition" was renamed from a longer
+    // name: the field holds the rest of that name after the NUL.
+    let mut table = pny();
+    let mut name = [0u8; 72];
+    for (bytes, unit) in name
+        .chunks_exact_mut(2)
+        .zip(format!("{}\0older name", table.partitions[0].name).encode_utf16())
+    {
+        bytes.copy_from_slice(&unit.to_le_bytes());
+    }
+    table.names = vec![(table.partitions[0].unique_guid, name)];
+    let disk = Sparse::laid_out(512, PNY, &table, standard);
+    assert_eq!(disk.block_at(2)[56..128], name);
+    let made = installs_beside(disk, "old bytes after a name");
+    assert_eq!(written(&made).slots, [0, 1, 2]);
 }
 
 #[test]
