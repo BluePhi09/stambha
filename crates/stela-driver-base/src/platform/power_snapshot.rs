@@ -118,21 +118,23 @@ impl Readings {
     /// capacities and rates added, discharging while any pack discharges
     /// (the firmware drains one pack at a time, the other sitting idle and
     /// full), charging while any charges and none discharges, critical only
-    /// when every pack is. The first pack names it. None for packs in
-    /// different units, which no common voltage converts.
+    /// when every pack is. A pack that does not say what it holds
+    /// ([`Self::measured`]) is left out: the sum with it is unknown, and the
+    /// guest would lose the battery the others are. The first pack names it.
+    /// None for fewer than two packs left, and for packs in different units,
+    /// which no common voltage converts.
     pub fn combine(packs: &[Self]) -> Option<Self> {
-        let (first, rest) = packs.split_first()?;
-        if rest.iter().any(|pack| pack.unit != first.unit) {
+        let packs = || packs.iter().filter(|pack| pack.measured());
+        let first = packs().next()?;
+        if packs().count() < 2 || packs().any(|pack| pack.unit != first.unit) {
             return None;
         }
         let sum = |field: fn(&Self) -> Option<u32>| {
-            packs
-                .iter()
-                .try_fold(0u32, |total, pack| Some(total.saturating_add(field(pack)?)))
+            packs().try_fold(0u32, |total, pack| Some(total.saturating_add(field(pack)?)))
         };
-        let states = || packs.iter().filter_map(|pack| pack.state);
+        let states = || packs().filter_map(|pack| pack.state);
         let any = |bit: u32| states().any(|state| state & bit != 0);
-        let state = packs.iter().all(|pack| pack.state.is_some()).then(|| {
+        let state = packs().all(|pack| pack.state.is_some()).then(|| {
             if any(DISCHARGING) {
                 DISCHARGING
                     | if states().all(|state| state & CRITICAL != 0) {
@@ -154,8 +156,7 @@ impl Readings {
         let rate = if moving == 0 {
             sum(|pack| pack.rate)
         } else {
-            packs
-                .iter()
+            packs()
                 .filter(|pack| pack.state.is_some_and(|state| state & moving != 0))
                 .try_fold(0u32, |total, pack| Some(total.saturating_add(pack.rate?)))
         };
@@ -166,7 +167,7 @@ impl Readings {
             design_voltage_mv: first.design_voltage_mv,
             warning_capacity: sum(|pack| pack.warning_capacity),
             low_capacity: sum(|pack| pack.low_capacity),
-            cycle_count: packs.iter().filter_map(|pack| pack.cycle_count).max(),
+            cycle_count: packs().filter_map(|pack| pack.cycle_count).max(),
             state,
             rate,
             remaining_capacity: sum(|pack| pack.remaining_capacity),
@@ -174,6 +175,14 @@ impl Readings {
             model: first.model,
             serial: first.serial,
         })
+    }
+
+    /// Whether it says what the pack holds and of how much: what a
+    /// percentage is made of.
+    fn measured(&self) -> bool {
+        let known = |capacity: Option<u32>| capacity.is_some_and(|value| value != 0);
+        self.remaining_capacity.is_some()
+            && (known(self.full_charge_capacity) || known(self.design_capacity))
     }
 }
 

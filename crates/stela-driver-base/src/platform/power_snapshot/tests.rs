@@ -757,3 +757,37 @@ fn thinkpad_packs_combine_into_one_discharging_battery() {
     };
     assert_eq!(Readings::combine(&[internal, energy]), None);
 }
+
+#[test]
+fn a_pack_that_does_not_say_what_it_holds_is_left_out_of_the_combined_battery() {
+    let known = Readings {
+        unit: Unit::Energy,
+        full_charge_capacity: Some(20_000),
+        remaining_capacity: Some(15_000),
+        state: Some(DISCHARGING),
+        rate: Some(9_000),
+        ..Readings::default()
+    };
+    // `_BST` answers 0xffffffff for a pack its EC has not read.
+    let unknown = Readings {
+        remaining_capacity: None,
+        rate: None,
+        state: None,
+        ..known
+    };
+    // One pack left: the picked one is used as it is.
+    assert_eq!(Readings::combine(&[known, unknown]), None);
+    assert_eq!(Readings::combine(&[unknown, known]), None);
+    // Two left: the third does not take their percentage away.
+    let both = Readings::combine(&[known, unknown, known]).unwrap();
+    assert_eq!(
+        BatteryState::from_readings(&both, Some(false)).percent,
+        Some(75)
+    );
+    // Nor does one that names no capacity at all, in another unit even.
+    let blank = Readings {
+        unit: Unit::Charge,
+        ..Readings::default()
+    };
+    assert_eq!(Readings::combine(&[known, blank, known]), Some(both));
+}
