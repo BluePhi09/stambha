@@ -865,6 +865,32 @@ fn a_host_short_of_an_integrated_gpus_least_share_is_refused() {
     );
 }
 
+/// A PC short of RAM whose firmware keeps gigabytes for the integrated GPU
+/// is told of it where giving them back is enough, and only there.
+#[test]
+fn a_large_carve_out_is_named_where_it_is_what_lacks() {
+    let refusal = |free: u64, carve_out: u64| {
+        let plan = GpuPlan {
+            carve_out,
+            ..GpuPlan::from(GpuMemory::Shared)
+        };
+        sizes(free, 8, 8, plan).unwrap_err().to_string()
+    };
+    let told = refusal(4750 * MIB, 2 * GIB);
+    assert!(
+        told.contains("keeps 2.0 GB of RAM for the graphics"),
+        "{told}"
+    );
+    for (free, carve_out) in [
+        (4750 * MIB, 0),
+        (4750 * MIB, MEASURED_CARVE_OUT),
+        (3 * GIB, 2 * GIB),
+    ] {
+        let told = refusal(free, carve_out);
+        assert!(!told.contains("BIOS"), "{told}");
+    }
+}
+
 /// The pack never takes from an integrated GPU's bound: what it leaves still
 /// gives the GPU its whole target, and the guest its floor.
 #[test]

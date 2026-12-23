@@ -962,9 +962,29 @@ pub struct Shortfall {
     pub free: u64,
     pub needed: u64,
     pub gpu: GpuMemory,
+    /// What the firmware keeps for the integrated GPU
+    /// ([`GpuPlan::carve_out`]), zero where that is not known.
+    pub carve_out: u64,
 }
 
 impl Shortfall {
+    /// Where the firmware keeps more for the integrated GPU than most do
+    /// ([`MEASURED_CARVE_OUT`]) and giving that back would be enough: what to
+    /// set. An 8 GB laptop whose firmware kept 2 GB of it (Vega 8, 22 Dec
+    /// 2026) had 4.6 GB free and read only that it needs 6.
+    fn remedy(self) -> alloc::string::String {
+        let back = self.carve_out.saturating_sub(MEASURED_CARVE_OUT);
+        if back == 0 || self.free + back < self.needed {
+            return alloc::string::String::new();
+        }
+        alloc::format!(
+            ". This PC's BIOS keeps {}.{} GB of RAM for the graphics: with \"UMA Frame Buffer \
+             Size\" at 512 MB there, if it has that setting, there is enough",
+            self.carve_out / GIB,
+            self.carve_out % GIB * 10 / GIB
+        )
+    }
+
     /// The refusal the boot stops with, in whole GB rounded up, as RAM is
     /// sold, and the free RAM to a tenth.
     pub fn refusal(self) -> crate::Refusal {
@@ -983,11 +1003,12 @@ impl Shortfall {
         };
         refuse!(
             "this PC has {free} GB of RAM free; Stambha needs at least {needed} GB free: \
-             {floor} GB for macOS and the rest for {rest}",
+             {floor} GB for macOS and the rest for {rest}{remedy}",
             free = %free,
             needed = %needed,
             floor = %floor,
-            rest = %rest
+            rest = %rest,
+            remedy = %self.remedy()
         )
     }
 }
@@ -1135,6 +1156,7 @@ pub fn sizes(free: u64, cores: usize, runners: usize, gpu: impl Into<GpuPlan>) -
         free,
         needed,
         gpu: gpu.memory,
+        carve_out: gpu.carve_out,
     }
     .refusal())
 }
