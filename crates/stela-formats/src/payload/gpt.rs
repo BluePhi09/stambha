@@ -481,6 +481,35 @@ pub struct Usable {
     pub last: u64,
 }
 
+/// The blocks a GPT's two entry arrays start at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Arrays {
+    pub primary: u64,
+    pub backup: u64,
+}
+
+impl Arrays {
+    /// Where [`encode`] and nearly every tool puts them: just after the
+    /// primary header and just before the backup's.
+    pub fn ordinary(disk: Disk) -> Self {
+        Self {
+            primary: 2,
+            backup: disk
+                .blocks
+                .saturating_sub(1)
+                .saturating_sub(disk.entry_blocks()),
+        }
+    }
+
+    /// The array of the header at `lba`, the primary (1) or the backup.
+    pub fn of(&self, lba: u64) -> u64 {
+        match lba {
+            1 => self.primary,
+            _ => self.backup,
+        }
+    }
+}
+
 /// What a header field must hold for [`encode_keeping`] to keep the header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kept {
@@ -548,12 +577,16 @@ impl fmt::Display for Unkept {
 
 /// The header in `block`, read from `lba`, the primary (1) or the backup
 /// (the last), when [`encode_keeping`] keeps it: its every field but the
-/// usable blocks [`encode`]'s, so its revision is 1.0, the entry array is 128 entries of 128
-/// bytes just after the primary header and just before the backup, and
-/// the other copy's header at the other end of the disk; and the usable
-/// blocks within [`encode`]'s, so none of them is a GPT's own. Windows,
-/// gdisk, parted and macOS start the usable blocks at [`encode`]'s, and
-/// Linux's fdisk (libfdisk) at 1 MiB.
+/// usable blocks and the entry array's place [`encode`]'s, so its revision
+/// is 1.0, the entry array 128 entries of 128 bytes and the other copy's
+/// header at the other end of the disk; and the usable blocks within
+/// [`encode`]'s, so none of them is a GPT's own. Windows, gdisk, parted and
+/// macOS start the usable blocks at [`encode`]'s, and Linux's fdisk
+/// (libfdisk) at 1 MiB. The entry array is [`encode`]'s ([`Arrays::ordinary`])
+/// or, as UEFI's PartitionEntryLBA allows, elsewhere between its header and
+/// the usable blocks: a WD Green's was at LBA 2016, just below 1 MiB, where
+/// gdisk's `j` puts one. Whether the entries are there is the caller's to
+/// check ([`parse_entries`]).
 pub fn keepable(disk: Disk, lba: u64, block: &[u8]) -> Result<HeaderInfo, Unkept> {
     let last = disk
         .blocks
@@ -568,11 +601,16 @@ pub fn keepable(disk: Disk, lba: u64, block: &[u8]) -> Result<HeaderInfo, Unkept
         Err(PayloadError::Disk(why)) => return Err(Unkept::Damaged(why)),
         Err(_) => return Err(Unkept::Damaged("unreadable")),
     };
-    let (entries_lba, other) = match lba {
-        1 => (2, last),
-        lba if lba == last => (last - disk.entry_blocks(), 1),
+    let end = info.entries_lba.checked_add(disk.entry_blocks());
+    let (between, other) = match lba {
+        1 => (end.is_some_and(|end| end <= info.first_usable), last),
+        lba if lba == last => (
+            info.entries_lba > info.last_usable && end.is_some_and(|end| end <= last),
+            1,
+        ),
         _ => return Err(Unkept::Damaged("a GPT header is at block 1 or the last")),
     };
+    let ordinary = info.entries_lba == Arrays::ordinary(disk).of(lba);
     let exactly = |field, found: u64, kept: u64| {
         (found != kept).then_some(Unkept::Field {
             field,
@@ -582,7 +620,7 @@ pub fn keepable(disk: Disk, lba: u64, block: &[u8]) -> Result<HeaderInfo, Unkept
     };
     let unkept = exactly("revision", le32(block, 8).into(), REVISION.into())
         .or_else(|| exactly("header size", info.header_bytes.into(), HEADER_BYTES.into()))
-        .or_else(|| exactly("entry array LBA", info.entries_lba, entries_lba))
+        .or_else(|| (!ordinary && !between).then(|| misplaced(disk, lba, info.entries_lba)))
         .or_else(|| exactly("entry count", info.entry_count.into(), ENTRY_COUNT.into()))
         .or_else(|| exactly("entry size", info.entry_bytes.into(), ENTRY_BYTES.into()))
         .or_else(|| exactly("other copy's LBA", info.alternate_lba, other))
@@ -604,6 +642,27 @@ pub fn keepable(disk: Disk, lba: u64, block: &[u8]) -> Result<HeaderInfo, Unkept
         Some(unkept) => Err(unkept),
         None => Ok(info),
     }
+}
+
+/// An entry array of the header at `lba` at block `found`, where a rewrite
+/// does not keep it.
+pub fn misplaced(disk: Disk, lba: u64, found: u64) -> Unkept {
+    Unkept::Field {
+        field: "entry array LBA",
+        found,
+        kept: Kept::Exactly(Arrays::ordinary(disk).of(lba)),
+    }
+}
+
+/// Where both of a disk's headers put their entry arrays, `primary` read
+/// from LBA 1 and `backup` from the last, when [`encode_keeping`] keeps them
+/// ([`kept_layout`]).
+pub fn arrays(disk: Disk, primary: &[u8], backup: &[u8]) -> Result<Arrays, (u64, Unkept)> {
+    kept_layout(disk, primary, backup)?;
+    Ok(Arrays {
+        primary: le64(primary, 72),
+        backup: le64(backup, 72),
+    })
 }
 
 /// The usable blocks both of a disk's headers name, `primary` read from
@@ -832,12 +891,13 @@ pub fn encode(disk: Disk, table: &Table) -> Result<Vec<Write>, PayloadError> {
         h[16..20].copy_from_slice(&crc.to_le_bytes());
         h
     };
-    let entry_blocks = disk.entry_blocks();
+    let arrays = Arrays::ordinary(disk);
     Ok(writes(
         disk,
+        arrays,
         entries,
-        header(last, 1, last - entry_blocks),
-        header(1, last, 2),
+        header(last, 1, arrays.backup),
+        header(1, last, arrays.primary),
     ))
 }
 
@@ -848,8 +908,9 @@ pub fn encode(disk: Disk, table: &Table) -> Result<Vec<Write>, PayloadError> {
 /// rewrite keeps ([`kept_layout`]), and every partition of `table` must
 /// lie in the usable blocks they name, which may be fewer than
 /// [`encode`]'s: a GPT Linux's fdisk made gives partitions the blocks
-/// from 1 MiB. On a disk [`encode`] laid out, the writes are [`encode`]'s
-/// byte for byte.
+/// from 1 MiB. Each entry array is written where its header names it, and
+/// nothing between. On a disk [`encode`] laid out, the writes are
+/// [`encode`]'s byte for byte.
 pub fn encode_keeping(
     disk: Disk,
     table: &Table,
@@ -857,8 +918,9 @@ pub fn encode_keeping(
     backup: &[u8],
 ) -> Result<Vec<Write>, PayloadError> {
     disk.validate()?;
-    let usable = kept_layout(disk, primary, backup)
-        .map_err(|_| PayloadError::Disk("the disk's GPT headers are not ones a rewrite keeps"))?;
+    let unkept = |_| PayloadError::Disk("the disk's GPT headers are not ones a rewrite keeps");
+    let usable = kept_layout(disk, primary, backup).map_err(unkept)?;
+    let arrays = arrays(disk, primary, backup).map_err(unkept)?;
     let disk_guid = guid_at(primary, 56);
     if table.disk_guid != disk_guid {
         return Err(PayloadError::Disk(
@@ -874,7 +936,7 @@ pub fn encode_keeping(
         h[16..20].copy_from_slice(&crc.to_le_bytes());
         h
     };
-    Ok(writes(disk, entries, keep(backup), keep(primary)))
+    Ok(writes(disk, arrays, entries, keep(backup), keep(primary)))
 }
 
 /// The entry array holding `table`, each partition in its entry and in
@@ -926,9 +988,16 @@ fn entry_array(table: &Table, usable: Usable) -> Result<(Vec<u8>, u32), PayloadE
     Ok((entries, entries_crc))
 }
 
-/// The writes of a GPT of `entries` with these headers: the backup entries
-/// and header, the primary entries and header, then a protective MBR.
-fn writes(disk: Disk, entries: Vec<u8>, backup: Vec<u8>, primary: Vec<u8>) -> Vec<Write> {
+/// The writes of a GPT of `entries` at `arrays` with these headers: the
+/// backup entries and header, the primary entries and header, then a
+/// protective MBR.
+fn writes(
+    disk: Disk,
+    arrays: Arrays,
+    entries: Vec<u8>,
+    backup: Vec<u8>,
+    primary: Vec<u8>,
+) -> Vec<Write> {
     let block = disk.block_bytes as usize;
     let entry_blocks = disk.entry_blocks();
     let last = disk.blocks - 1;
@@ -946,7 +1015,7 @@ fn writes(disk: Disk, entries: Vec<u8>, backup: Vec<u8>, primary: Vec<u8>) -> Ve
     mbr[511] = 0xaa;
     vec![
         Write {
-            lba: last - entry_blocks,
+            lba: arrays.backup,
             bytes: padded.clone(),
         },
         Write {
@@ -954,7 +1023,7 @@ fn writes(disk: Disk, entries: Vec<u8>, backup: Vec<u8>, primary: Vec<u8>) -> Ve
             bytes: backup,
         },
         Write {
-            lba: 2,
+            lba: arrays.primary,
             bytes: padded,
         },
         Write {

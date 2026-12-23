@@ -999,3 +999,41 @@ fn a_valid_disk_keeps_its_geometry_and_usable_range() {
     assert_eq!(odd.usable(), Some((4, (1 << 20) - 3)));
     assert!(Disk::new(odd.block_bytes, odd.blocks).is_err());
 }
+
+#[test]
+fn a_rewrite_writes_each_entry_array_where_its_header_names_it() {
+    let last = DISK.blocks - 1;
+    let was = data_table(vec![data_partition(1, 2048)]);
+    // The primary's just below 1 MiB, the backup's further from its header.
+    let (primary, backup) = headers(DISK, &was, |lba, header| {
+        fdisk(DISK)(lba, header);
+        relabel(header, 48, &(last - 4096).to_le_bytes());
+        let at = if lba == 1 { 2016 } else { last - 100 };
+        relabel(header, 72, &at.to_le_bytes());
+    });
+    let moved = Arrays {
+        primary: 2016,
+        backup: last - 100,
+    };
+    assert_eq!(arrays(DISK, &primary, &backup), Ok(moved));
+    let mut table = was.clone();
+    table.add(data_partition(2, 100 * 2048));
+    let writes = encode_keeping(DISK, &table, &primary, &backup).unwrap();
+    let lbas: Vec<u64> = writes.iter().map(|write| write.lba).collect();
+    assert_eq!(lbas, [last - 100, last, 2016, 1, 0]);
+    assert_eq!(read_back(DISK, &writes), table);
+    // One block further and it holds a usable block.
+    for (lba, at) in [(1, 2017), (last, last - 4096), (last, last - 31)] {
+        let (primary, backup) = headers(DISK, &was, |header_lba, header| {
+            fdisk(DISK)(header_lba, header);
+            relabel(header, 48, &(last - 4096).to_le_bytes());
+            if header_lba == lba {
+                relabel(header, 72, &at.to_le_bytes());
+            }
+        });
+        assert_eq!(
+            arrays(DISK, &primary, &backup),
+            Err((lba, misplaced(DISK, lba, at)))
+        );
+    }
+}
