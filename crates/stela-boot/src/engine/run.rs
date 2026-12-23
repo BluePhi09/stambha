@@ -3026,7 +3026,7 @@ impl Heartbeat {
                 }
                 output::arguments(format_args!(
                     "PES SHARE ALIASES checks={} mismatches={} mapped={} owners={} \
-                     unshared={} shared_fetches={} made={} unindexed={} failed={}\n",
+                     unshared={} shared_fetches={} made={} unindexed={} failed={} gone={}\n",
                     share.checks,
                     share.mismatches,
                     share.mapped,
@@ -3036,6 +3036,7 @@ impl Heartbeat {
                     share.made,
                     share.unindexed,
                     share.failed,
+                    share.gone,
                 ));
             }
             // `--tlbi-keep on`: what keeping the contexts across those TLBIs
