@@ -997,16 +997,14 @@ fn bring_up_scans_for_the_network_and_readies_its_station() {
     assert_ne!(wifi.address(), Mac::default());
 }
 
-#[test]
-fn a_country_update_notification_during_scan_does_not_abort_bring_up() {
-    if crate::test_process::isolate_model() {
-        return;
-    }
+/// Bring a station up whose firmware names a new country in every scan, as
+/// one that hears a beacon with a country does.
+fn told_a_country_while_scanning(cnvi: bool, country: Option<[u8; 2]>) {
     let native = Native::default();
     let secret = Secret::Psk(Zeroizing::new([0; 32]));
     let (mut wifi, mut device) = setup_station(
         &native,
-        Some(*b"US"),
+        country,
         vec![b"test"],
         0,
         OPEN,
@@ -1019,7 +1017,9 @@ fn a_country_update_notification_during_scan_does_not_abort_bring_up() {
         false,
     );
     device.notify_country_on_scan = true;
-    wifi.radio_mut().assume_cnvi_bring_up();
+    if cnvi {
+        wifi.radio_mut().assume_cnvi_bring_up();
+    }
     let mut phase = Phase::Booting;
     for _ in 0..600 {
         wifi.carrier();
@@ -1036,6 +1036,25 @@ fn a_country_update_notification_during_scan_does_not_abort_bring_up() {
         wifi.selected().unwrap().bss.ssid.as_deref(),
         Some(b"test".as_slice())
     );
+}
+
+#[test]
+fn a_country_update_notification_during_scan_does_not_abort_bring_up() {
+    if crate::test_process::isolate_model() {
+        return;
+    }
+    told_a_country_while_scanning(true, Some(*b"US"));
+}
+
+/// eternity5510's AX200 (8086:2723) under the world rules: each boot of its
+/// firmware ended in its first scan with `Scan(StaleNotification)`, and
+/// macOS's Wi-Fi menu had no network after 0 scans.
+#[test]
+fn a_discrete_card_told_a_country_while_scanning_goes_on_and_joins() {
+    if crate::test_process::isolate_model() {
+        return;
+    }
+    told_a_country_while_scanning(false, None);
 }
 
 #[test]
