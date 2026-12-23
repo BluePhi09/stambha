@@ -367,3 +367,41 @@ fn a_processors_notification_does_not_refresh_the_power_objects() {
     // Where the processors cannot be read, every notification does.
     assert!(may_change_power(Some("\\_PR_.CP00"), &[]));
 }
+
+#[test]
+fn an_ec_that_fails_again_soon_is_tried_less_often_and_one_that_works_starts_over() {
+    let mut recovery = EcRecovery::default();
+    assert!(recovery.due(0));
+    assert_eq!(recovery.tried(0), 5);
+    // It fails at each reading after it came back.
+    let mut now = 0;
+    let mut waits = Vec::new();
+    for _ in 0..8 {
+        let wait = (1..).find(|&s| recovery.due(now + s * 1000)).unwrap();
+        now += wait * 1000;
+        waits.push(recovery.tried(now));
+    }
+    assert_eq!(waits, [10, 20, 40, 80, 160, 300, 300, 300]);
+    // A ThinkPad T480's fails every few minutes and works in between.
+    now += 300_000 + 60_000;
+    assert_eq!(recovery.tried(now), 5);
+    assert_eq!(recovery.tried(now + 170_000), 5);
+}
+
+#[test]
+fn ec_events_go_on_after_a_recovery_only_where_they_were_stopped() {
+    let mut governor = EcGovernor::new(0);
+    assert!(governor.first(0x14));
+    assert!(!governor.resume(), "nothing stopped");
+    for _ in 1..EC_FAILURES {
+        assert!(!governor.failed());
+    }
+    assert!(governor.failed());
+    assert_eq!(governor.admit(1), Admit::Stopped);
+    assert!(governor.resume());
+    assert!(!governor.resume(), "once");
+    assert_eq!(governor.admit(2), Admit::Take);
+    // Its failures count anew, and what the boot named stays named.
+    assert!(!governor.failed());
+    assert!(!governor.first(0x14));
+}

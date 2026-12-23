@@ -1275,6 +1275,8 @@ pub struct HostAcpi {
     ec_pending: Cell<bool>,
     /// The EC's query budget and failure breaker, from its first event.
     ec_governor: RefCell<Option<EcGovernor>>,
+    /// When a failed EC is tried again ([`Self::recover_ec`]).
+    ec_recovery: Cell<hardware_mode::EcRecovery>,
     hardware: AtomicBool,
     ec_failed: AtomicBool,
     deferred_failed: AtomicBool,
@@ -1287,13 +1289,9 @@ static POWER_CHANGED: AtomicBool = AtomicBool::new(false);
 /// A timed reading of the batteries' state and the AC adapter is due.
 static POWER_POLL: AtomicBool = AtomicBool::new(false);
 static POWER_BUTTON: AtomicBool = AtomicBool::new(false);
-/// When the EC was last brought back or tried ([`HostAcpi::recover_ec`]), in
-/// the provider's milliseconds; 0 before any.
-static EC_RECOVERY_AT: AtomicU64 = AtomicU64::new(0);
+/// Times the EC was brought back ([`HostAcpi::recover_ec`]).
 static EC_RECOVERIES: AtomicU32 = AtomicU32::new(0);
 static EC_RECOVERY_FAILED: AtomicBool = AtomicBool::new(false);
-/// How often a failed EC is tried again.
-const EC_RECOVERY_MS: u64 = 5_000;
 /// A control-method power button's (PNP0C0C) notifications since the power
 /// control took them: a FADT with PWR_BUTTON set reports presses so.
 static BUTTON_NOTIFIED: AtomicU32 = AtomicU32::new(0);
@@ -1516,6 +1514,7 @@ impl HostAcpi {
             wmi_ec: RefCell::new(None),
             ec_pending: Cell::new(false),
             ec_governor: RefCell::new(None),
+            ec_recovery: Cell::new(hardware_mode::EcRecovery::default()),
             hardware: AtomicBool::new(false),
             ec_failed: AtomicBool::new(false),
             deferred_failed: AtomicBool::new(false),
@@ -2202,52 +2201,48 @@ impl HostAcpi {
     /// ThinkPad's H8 EC, after ten minutes of good reads) refuses everything
     /// after it, so the battery, the charger, the lid and the EC's events
     /// stop for the rest of the boot. Linux goes on after such a timeout;
-    /// here the EC is brought back ([`stela_drivers::platform::ec::binding::Binding::recover`]) at most every
-    /// `EC_RECOVERY_MS`, and its events resume with a fresh budget.
+    /// here the EC is brought back (`Binding::recover`), less often the sooner
+    /// it fails again (`EcRecovery`), and its events go on if they stopped.
     fn recover_ec(
         &self,
         binding: &stela_drivers::platform::ec::binding::Binding<'static>,
         now: u64,
     ) {
-        let last = EC_RECOVERY_AT.load(Ordering::Acquire);
-        if last != 0 && now.saturating_sub(last) < EC_RECOVERY_MS {
+        let mut recovery = self.ec_recovery.get();
+        if !recovery.due(now) {
             return;
         }
         match binding.recover() {
             Ok(false) => {}
             Ok(true) => {
-                EC_RECOVERY_AT.store(now.max(1), Ordering::Release);
+                let again = recovery.tried(now);
+                self.ec_recovery.set(recovery);
                 let count = EC_RECOVERIES.fetch_add(1, Ordering::AcqRel) + 1;
                 let events = self
                     .ec_governor
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(EcGovernor::stopped);
-                *self.ec_governor.borrow_mut() = None;
-                if let Some(number) = binding.device().gpe {
-                    let gpe = stela_drivers::platform::acpi::Gpe {
-                        block: None,
-                        number,
-                    };
-                    if let Err(error) = self.session.enable_gpe(gpe) {
-                        output::arguments(format_args!(
-                            "HOST ACPI EC GPE resume failed: {error:?}\n"
-                        ));
-                    }
+                    .borrow_mut()
+                    .as_mut()
+                    .is_some_and(EcGovernor::resume);
+                // Events that stopped left the GPE disabled: `service_ec` reads
+                // the queries that wait and enables it. Any other GPE is
+                // enabled now, or its event is waiting already.
+                if events {
+                    self.ec_pending.set(true);
                 }
-                self.ec_pending.set(true);
                 POWER_CHANGED.store(true, Ordering::Release);
                 output::arguments(format_args!(
-                    "HOST ACPI EC recovered after a failed transaction ({count} this boot){}\n",
+                    "HOST ACPI EC recovered after a failed transaction ({count} this boot; not \
+                     again within {again} s){}\n",
                     if events { "; its events resume" } else { "" }
                 ));
             }
             Err(error) => {
-                EC_RECOVERY_AT.store(now.max(1), Ordering::Release);
+                let again = recovery.tried(now);
+                self.ec_recovery.set(recovery);
                 if !EC_RECOVERY_FAILED.swap(true, Ordering::AcqRel) {
                     output::arguments(format_args!(
-                        "HOST ACPI EC recovery failed: {error:?}; tried again every {} s\n",
-                        EC_RECOVERY_MS / 1000
+                        "HOST ACPI EC recovery failed: {error:?}; tried again in {again} s, longer \
+                         each time, and this is not said again\n"
                     ));
                 }
             }

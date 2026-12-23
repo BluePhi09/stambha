@@ -700,13 +700,13 @@ impl<'a> Binding<'a> {
     pub fn write_region(&self, address: u64, width: u32, value: u64) -> Result<(), Failure> {
         self.context().write(address, width, value)
     }
-    /// Consume one SCI-checked QR_EC response. The semaphore and FACS
-    /// lock are released before returning; evaluate AML only after this call.
     /// [`Ec::recover`] for an EC whose last transaction failed: Ok(true) when
     /// it is in use again, Ok(false) when it needed nothing.
     pub fn recover(&self) -> Result<bool, Failure> {
         self.context().recover()
     }
+    /// Consume one SCI-checked QR_EC response. The semaphore and FACS
+    /// lock are released before returning; evaluate AML only after this call.
     pub fn poll_query(&self) -> Result<Option<Event<'a>>, Failure> {
         self.context().poll_query()?;
         Ok(self.take_pending_event())

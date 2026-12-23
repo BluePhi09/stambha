@@ -464,6 +464,16 @@ impl EcGovernor {
         self.stopped
     }
 
+    /// The EC works again ([`EcRecovery`]): whether its events were stopped
+    /// and go on now, with a fresh count of failures. Only then does the
+    /// caller read its queries, which ends in one enable of its GPE: ACPICA
+    /// counts enables, and one more than the raw handler's disable takes back
+    /// leaves the GPE raising while its event is served.
+    pub fn resume(&mut self) -> bool {
+        self.failures = 0;
+        core::mem::take(&mut self.stopped)
+    }
+
     /// One more query at `now` (milliseconds).
     pub fn admit(&mut self, now: u64) -> Admit {
         if self.stopped {
@@ -528,6 +538,53 @@ impl EcGovernor {
         let log = *logged < LOGGED_REPEATS;
         *logged += u32::from(log);
         log
+    }
+}
+
+/// How long an EC that was brought back is left alone when it fails again:
+/// at first, and at most.
+const EC_RECOVERY_MS: u64 = 5_000;
+const MAX_EC_RECOVERY_MS: u64 = 300_000;
+/// An EC that worked this long past its wait starts over at the first.
+const EC_WORKED_MS: u64 = 60_000;
+
+/// When an EC whose transaction failed is brought back into use. Each try is
+/// followed by a full reading of the battery, which on an EC that fails every
+/// time holds the boot processor until the read times out (500 ms), so the
+/// wait doubles while the EC keeps failing soon after.
+#[derive(Clone, Copy, Debug)]
+pub struct EcRecovery {
+    last: Option<u64>,
+    wait: u64,
+}
+
+impl Default for EcRecovery {
+    fn default() -> Self {
+        Self {
+            last: None,
+            wait: EC_RECOVERY_MS,
+        }
+    }
+}
+
+impl EcRecovery {
+    /// Whether a failed EC is tried at `now` (milliseconds).
+    pub fn due(&self, now: u64) -> bool {
+        self.last
+            .is_none_or(|last| now.saturating_sub(last) >= self.wait)
+    }
+
+    /// It was tried at `now`, and came back or not: the seconds until it is
+    /// tried again if it fails.
+    pub fn tried(&mut self, now: u64) -> u64 {
+        self.wait = match self.last {
+            Some(last) if now.saturating_sub(last) < self.wait + EC_WORKED_MS => {
+                (2 * self.wait).min(MAX_EC_RECOVERY_MS)
+            }
+            _ => EC_RECOVERY_MS,
+        };
+        self.last = Some(now);
+        self.wait / 1000
     }
 }
 
