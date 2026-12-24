@@ -10,7 +10,7 @@ use crate::machine::{InstallError, NativeCode, NativeExit, Regime, mmu};
 use publication::{
     HostEffect, HostEffectCommand, HostEffectReceipt, WithPayload, WorkerId, WorkerServices,
 };
-use stela_compiler::{GuestState, context::ExecutionContext};
+use stela_compiler::{GuestState, context::ExecutionContext, x86_64::table_switch};
 
 /// Synchronous transport to the already-held native owner. Failure must
 /// stop before any later source/controller effect or ACK can occur.
@@ -369,6 +369,23 @@ impl<H: Host, T: ServiceTransport> Host for ServiceHost<H, T> {
             self.local.set_regime(regime);
         }
     }
+    fn native_sets(&mut self) -> Option<(u64, table_switch::Cr3)> {
+        // `None` would say that a TTBR0 switch needs no CR3 load: this BSP's
+        // native code would go on in the root of the address space it left.
+        self.local.native_sets()
+    }
+    fn native_set(&mut self, controls: &mmu::Controls) -> Option<(u64, u64)> {
+        // The regime of a source service is another worker's
+        // ([`Self::set_regime`]), whose sets are not these.
+        if self.source_service() {
+            None
+        } else {
+            self.local.native_set(controls)
+        }
+    }
+    fn isolates_predictions(&self) -> bool {
+        self.local.isolates_predictions()
+    }
     fn isolate_predictions(&mut self) {
         if self.source_service() {
             self.effect(HostEffect::IsolatePredictions);
@@ -558,6 +575,82 @@ pub(in crate::machine::engine::shared_memory) mod tests {
         fn wait_for_interrupt(&mut self) {
             unreachable!()
         }
+        fn native_set(&mut self, controls: &mmu::Controls) -> Option<(u64, u64)> {
+            Some((3, controls.ttbr0))
+        }
+    }
+
+    /// A local host whose native code loads CR3 for its root sets.
+    struct Switching;
+    impl Host for Switching {
+        fn native_sets(&mut self) -> Option<(u64, table_switch::Cr3)> {
+            Some((0x5000, table_switch::Cr3::Register))
+        }
+        fn isolates_predictions(&self) -> bool {
+            true
+        }
+        fn read_ram(&mut self, _: u64, _: &mut [u8]) -> bool {
+            unreachable!()
+        }
+        fn write_ram(&mut self, _: u64, _: &[u8]) -> bool {
+            unreachable!()
+        }
+        fn install(&mut self, _: &[u8]) -> Result<NativeCode, InstallError> {
+            unreachable!()
+        }
+        fn patch(&mut self, _: NativeCode, _: &[u8]) {
+            unreachable!()
+        }
+        fn discard_code(&mut self) {
+            unreachable!()
+        }
+        unsafe fn execute(&mut self, _: NativeCode, _: &mut GuestState) -> NativeExit {
+            unreachable!()
+        }
+        fn set_regime(&mut self, _: &Regime) {
+            unreachable!()
+        }
+        fn invalidate_translations(&mut self) {
+            unreachable!()
+        }
+        fn counter(&mut self) -> u64 {
+            unreachable!()
+        }
+        fn arm_timer(&mut self, _: Option<u64>) {
+            unreachable!()
+        }
+        fn wait_for_interrupt(&mut self) {
+            unreachable!()
+        }
+    }
+
+    /// The thunk of a TTBR0 write is built from these: a wrapper that kept
+    /// them to itself had the BSP's native code change the register alone.
+    #[test]
+    fn native_table_switches_load_the_local_hosts_roots() {
+        let (.., ram) = super::super::policy::tests::fixture();
+        let mut host = ServiceHost::new(Switching, OneWorker(None), ram);
+        assert_eq!(
+            host.native_sets(),
+            Some((0x5000, table_switch::Cr3::Register))
+        );
+        assert!(host.isolates_predictions());
+    }
+
+    /// The local sets hold this BSP's contexts, not the regime of a stopped
+    /// worker's source service.
+    #[test]
+    fn a_source_service_finds_no_local_set() {
+        let (mut machine, _) = memory_service_machine(false);
+        let controls = mmu::Controls {
+            ttbr0: 0x8000,
+            ..mmu::Controls::default()
+        };
+        assert_eq!(machine.host.native_set(&controls), Some((3, 0x8000)));
+        let held = machine.hold_native_services().unwrap();
+        assert_eq!(machine.host.native_set(&controls), None);
+        machine.release_native_services(held);
+        assert_eq!(machine.host.native_set(&controls), Some((3, 0x8000)));
     }
 
     #[test]
