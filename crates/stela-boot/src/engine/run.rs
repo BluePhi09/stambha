@@ -1021,7 +1021,13 @@ pub(super) fn run<H: Host>(
     let _ = IDENT_AT.compare_exchange(0, began, Ordering::Relaxed, Ordering::Relaxed);
     let ran_since = match RAN_SINCE.compare_exchange(0, began, Ordering::Relaxed, Ordering::Relaxed)
     {
-        Ok(_) => began,
+        Ok(_) => {
+            // The holds and waits of the drivers' start before the guest
+            // are none it waited for, and the `GPU START` line has the GPU
+            // probe's: the first report names the guest's own.
+            let _ = super::storage::host_drivers_waited(tsc_hz);
+            began
+        }
         Err(since) => since,
     };
     let mut service = ServiceTimes::new(heartbeat.beat.at);
