@@ -41,6 +41,8 @@ use stepped::Failed;
 pub const CLASS: [u8; 3] = [0x01, 0x06, 0x01];
 /// `ahci_pci_tbl`: AMD uses the RAID class only for AHCI controllers.
 const VENDOR_AMD: u16 = 0x1022;
+/// ATI's own ID, which AMD's southbridges before the FCHs kept.
+const VENDOR_ATI: u16 = 0x1002;
 const CLASS_RAID: [u8; 3] = [0x01, 0x04, 0x00];
 
 /// Whether `ahci_pci_tbl` binds the function: the AHCI class, an AMD
@@ -730,11 +732,23 @@ impl Ncq {
     }
 }
 
+/// What a port's start reads of its host: the function's PCI vendor, CAP and
+/// CAP2.
+#[derive(Clone, Copy)]
+struct HostTraits {
+    vendor: u16,
+    capabilities: u32,
+    capabilities_2: u32,
+}
+
 /// Linux link power management for one port.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Lpm {
     capabilities: u32,
     capabilities_2: u32,
+    /// The host's PCI vendor: the LPM of some disks fails on one vendor's
+    /// hosts alone.
+    vendor: u16,
     /// Not `ATA_LFLAG_NO_LPM`: an internal, LPM-capable port whose
     /// configuration has not failed with one try left.
     allowed: bool,
@@ -782,6 +796,11 @@ impl Lpm {
     /// Not `ATA_FLAG_NO_DIPM`: the host has both Partial and Slumber.
     fn host_dipm(&self) -> bool {
         self.capabilities & (CAP_PARTIAL | CAP_SLUMBER) == CAP_PARTIAL | CAP_SLUMBER
+    }
+
+    /// `ata_dev_check_adapter` for ATI's and AMD's hosts.
+    fn ati_or_amd(&self) -> bool {
+        matches!(self.vendor, VENDOR_ATI | VENDOR_AMD)
     }
 }
 
@@ -1499,6 +1518,11 @@ pub fn attach(
             }
         }
         let address = function.address;
+        let traits = HostTraits {
+            vendor: function.vendor,
+            capabilities,
+            capabilities_2,
+        };
         kept.get_mut().remapped_nvme = remapped_nvme(handoff, function, bars[5]);
         let mut ports = Vec::new();
         for index in (0..MAX_PORTS).filter(|index| implemented >> index & 1 == 1) {
@@ -1522,15 +1546,7 @@ pub fn attach(
                     // or dying took every later disk with it.
                     stela_driver_base::working(&alloc::format!("{address} port {index}"));
                     stela_driver_base::budget::renew();
-                    Disk::configure_port(
-                        port,
-                        link,
-                        capabilities,
-                        capabilities_2,
-                        clock,
-                        dma,
-                        control.clone(),
-                    )
+                    Disk::configure_port(port, link, traits, clock, dma, control.clone())
                 }
                 Ok(None) => Ok(None),
                 Err(error) => Err(PortRefusal::unstarted(error, control.clone(), port)),
