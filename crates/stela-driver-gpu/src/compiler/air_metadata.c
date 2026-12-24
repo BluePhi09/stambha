@@ -2478,8 +2478,15 @@ metadata_arguments(struct stela_air_metadata *t, LLVMValueRef fn, LLVMValueRef a
          bool typed = builtin == STELA_AIR_FRONT_FACING ? width == 1 :
                       builtin == STELA_AIR_POINT_COORD ? LLVMGetTypeKind(type) == LLVMFloatTypeKind :
                       width == 16 || width == 32;
-         if (components > lanes || (vector && components < 2) || !typed)
-            return fail(t, STELA_AIR_ARGUMENT, "unsupported builtin type at %u", index);
+         if (components > lanes || (vector && components < 2) || !typed) {
+            unsigned length = 0;
+            const char *text = LLVMGetMDString(fields[1], &length);
+            /* An integer's width, or zero and the LLVM type kind. */
+            return fail(t, STELA_AIR_ARGUMENT,
+                        "unsupported builtin type at %u: %.*s of %u lanes of i%u (kind %u)", index,
+                        (int)length, text ? text : "", components, width,
+                        (unsigned)LLVMGetTypeKind(type));
+         }
       }
       if (io) {
          io->buffer = desc; io->primitive = primitive; io->argument_buffer = indirect;
