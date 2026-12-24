@@ -260,7 +260,7 @@ pub struct GlobalSpan {
 }
 
 impl GlobalSpan {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             first: AtomicU64::new(u64::MAX),
             last: AtomicU64::new(0),

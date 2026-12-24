@@ -5,7 +5,7 @@ pub use completion::HeldRamService;
 
 use super::super::publication;
 use super::*;
-use crate::machine::engine::{HostClock, OUTSIDE_KINDS};
+use crate::machine::engine::{GlobalSpan, HostClock, OUTSIDE_KINDS};
 use crate::machine::{InstallError, NativeCode, NativeExit, Regime, mmu};
 use publication::{
     HostEffect, HostEffectCommand, HostEffectReceipt, WithPayload, WorkerId, WorkerServices,
@@ -369,6 +369,10 @@ impl<H: Host, T: ServiceTransport> Host for ServiceHost<H, T> {
             self.local.set_regime(regime);
         }
     }
+    fn share_lower_globals(&mut self, span: Arc<GlobalSpan>) {
+        // The span is this PE's, whose shadow the local host fills.
+        self.local.share_lower_globals(span);
+    }
     fn native_sets(&mut self) -> Option<(u64, table_switch::Cr3)> {
         // `None` would say that a TTBR0 switch needs no CR3 load: this BSP's
         // native code would go on in the root of the address space it left.
@@ -580,9 +584,14 @@ pub(in crate::machine::engine::shared_memory) mod tests {
         }
     }
 
-    /// A local host whose native code loads CR3 for its root sets.
-    struct Switching;
+    /// A local host whose native code loads CR3 for its root sets, and that
+    /// takes its lower-half global translations into a span.
+    #[derive(Default)]
+    struct Switching(Option<Arc<GlobalSpan>>);
     impl Host for Switching {
+        fn share_lower_globals(&mut self, span: Arc<GlobalSpan>) {
+            self.0 = Some(span);
+        }
         fn native_sets(&mut self) -> Option<(u64, table_switch::Cr3)> {
             Some((0x5000, table_switch::Cr3::Register))
         }
@@ -629,12 +638,23 @@ pub(in crate::machine::engine::shared_memory) mod tests {
     #[test]
     fn native_table_switches_load_the_local_hosts_roots() {
         let (.., ram) = super::super::policy::tests::fixture();
-        let mut host = ServiceHost::new(Switching, OneWorker(None), ram);
+        let mut host = ServiceHost::new(Switching::default(), OneWorker(None), ram);
         assert_eq!(
             host.native_sets(),
             Some((0x5000, table_switch::Cr3::Register))
         );
         assert!(host.isolates_predictions());
+    }
+
+    /// Other PEs leave this one out of a TLBI its span says it holds no
+    /// global translation for: its shadow's fills must widen that span.
+    #[test]
+    fn the_local_host_takes_the_span_of_lower_globals() {
+        let (.., ram) = super::super::policy::tests::fixture();
+        let mut host = ServiceHost::new(Switching::default(), OneWorker(None), ram);
+        let span = Arc::new(GlobalSpan::new());
+        host.share_lower_globals(Arc::clone(&span));
+        assert!(Arc::ptr_eq(host.local.0.as_ref().unwrap(), &span));
     }
 
     /// The local sets hold this BSP's contexts, not the regime of a stopped
