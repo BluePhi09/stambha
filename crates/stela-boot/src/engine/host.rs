@@ -1558,10 +1558,15 @@ impl State {
         self.lower_used[entry / 64] |= 1 << (entry % 64);
     }
 
+    /// Root entry `entry` of the upper half may be in use.
+    fn record_upper(&mut self, entry: usize) {
+        self.upper_used[entry / 64] |= 1 << (entry % 64);
+    }
+
     /// A fill made the current set's upper root entry `entry` of root
     /// `view` `value`: every set of the same rights shares the table.
     fn share_upper(&mut self, view: usize, entry: usize, value: u64) {
-        self.upper_used[entry / 64] |= 1 << (entry % 64);
+        self.record_upper(entry);
         let Some((_, rights)) = self.sets[self.set].key else {
             return;
         };
