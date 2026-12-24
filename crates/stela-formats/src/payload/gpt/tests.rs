@@ -506,7 +506,7 @@ fn a_name_field_is_written_back_as_it_was_read_until_the_name_changes() {
     let field = |name: &str, after: u8| {
         let mut field = [after; NAME_BYTES];
         let units: Vec<u16> = name.encode_utf16().chain([0]).take(36).collect();
-        for (bytes, unit) in field.chunks_exact_mut(2).zip(&units) {
+        for (bytes, unit) in field.as_chunks_mut::<2>().0.iter_mut().zip(&units) {
             bytes.copy_from_slice(&unit.to_le_bytes());
         }
         field
