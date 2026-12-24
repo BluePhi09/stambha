@@ -4,7 +4,9 @@
 //! size or a refresh rate that macOS was not offered is answered by this
 //! line: the mode was not listed, or it was and the line says what it lost
 //! to.
-use super::{Error, Fits, INTERLACED, ModeInfo, PREFERRED, Port, refresh, size_of_mode};
+use super::{
+    Error, Fits, INTERLACED, ModeInfo, PREFERRED, Port, USER_DEFINED, refresh, size_of_mode,
+};
 use alloc::vec::Vec;
 use core::fmt;
 
@@ -139,6 +141,8 @@ struct Listed {
     size: (u32, u32),
     interlaced: bool,
     preferred: bool,
+    /// Made here, not listed by the driver ([`USER_DEFINED`]).
+    made: bool,
     /// In millihertz.
     refresh: u32,
     verdict: Verdict,
@@ -274,6 +278,7 @@ impl Listing {
                 size: size_of_mode(mode),
                 interlaced: mode.flags & INTERLACED != 0,
                 preferred: mode.kind & PREFERRED != 0,
+                made: mode.kind & USER_DEFINED != 0,
                 refresh: refresh(mode),
                 verdict,
             })
@@ -590,7 +595,8 @@ fn hdmi_tmds(edid: &[u8]) -> Option<u32> {
 /// The detailed timings of `edid` for which a connector of `kind` lists
 /// none of `modes`, each with why; the reason is nouveau's where `nouveau`
 /// drives it. A mode of the timing's size and refresh, to half a hertz,
-/// is its own.
+/// is its own, except one made here: a panel's own 60 Hz timing the driver
+/// refused is named beside the 60 Hz one made for it.
 fn missed(edid: &[u8], modes: &[Listed], kind: u32, nouveau: bool) -> Vec<(Timing, Missed)> {
     let tmds = hdmi_tmds(edid);
     timings(edid)
@@ -598,6 +604,7 @@ fn missed(edid: &[u8], modes: &[Listed], kind: u32, nouveau: bool) -> Vec<(Timin
         .filter(|timing| {
             !modes.iter().any(|mode| {
                 !mode.interlaced
+                    && !mode.made
                     && mode.size == timing.size
                     && mode.refresh.abs_diff(timing.refresh) <= 500
             })

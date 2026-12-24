@@ -644,8 +644,8 @@ fn report_ports(name: &str, display: &Display<Node>) {
     for (port, (width, height), refresh) in display.slowed() {
         output::arguments(format_args!(
             "GPU {name}: {port} listed no mode though its EDID was read, as the driver took none \
-             of its timings: it runs its EDID's {width}x{height} slowed to {refresh} mHz, which \
-             the panel does not list\n"
+             of its timings: it runs its EDID's {width}x{height} slowed to {refresh} mHz, a pixel \
+             clock the panel does not list\n"
         ));
     }
 }
