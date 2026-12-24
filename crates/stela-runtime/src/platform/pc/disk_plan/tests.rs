@@ -1828,7 +1828,9 @@ fn a_disk_with_old_bytes_after_a_partitions_name_takes_macos() {
     let mut table = pny();
     let mut name = [0u8; 72];
     for (bytes, unit) in name
-        .chunks_exact_mut(2)
+        .as_chunks_mut::<2>()
+        .0
+        .iter_mut()
         .zip(format!("{}\0older name", table.partitions[0].name).encode_utf16())
     {
         bytes.copy_from_slice(&unit.to_le_bytes());
