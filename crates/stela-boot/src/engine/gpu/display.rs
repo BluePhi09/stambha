@@ -104,8 +104,14 @@ struct KmsScanout {
     /// A refused look was reported.
     reported: bool,
     /// The counter at the display's last vertical blank as the last look
-    /// read it, when it could ([`Display::last_vblank_ns`]).
+    /// that read it did, when it could ([`Display::last_vblank_ns`]).
     vblank_tsc: Option<u64>,
+    /// A frame was presented since the last look, and the last look found
+    /// none: the blank is read only for a screen that changes, as Linux
+    /// turns the vblank interrupt on for the read, which takes the display
+    /// engine out of its idle states and a panel out of self refresh.
+    drawn: bool,
+    still: bool,
     /// The display's frames its GPU composes.
     composition: composition::Composition,
     /// The outputs' power as the guest's display sleep and the lid's
@@ -134,7 +140,7 @@ impl Scanout for KmsScanout {
     }
 
     fn present(&mut self, rows: &[u8]) -> Result<()> {
-        self.presented = true;
+        self.note_frame();
         let Some((name, display)) = &mut self.display else {
             // Shown nowhere: a display taken later asks every row of the
             // next frame, its buffers holding none.
@@ -155,7 +161,7 @@ impl Scanout for KmsScanout {
         damage: Option<Range<usize>>,
         fill: &mut dyn FnMut(usize, &mut [u8]) -> Result<()>,
     ) -> Result<bool> {
-        self.presented = true;
+        self.note_frame();
         let Some((name, display)) = &mut self.display else {
             self.look();
             return Ok(true);
@@ -186,7 +192,7 @@ impl Scanout for KmsScanout {
             .composition
             .offer(name, display, layers, damage, physical, self.tsc_hz);
         if offered == GpuPresent::Taken {
-            self.presented = true;
+            self.note_frame();
             self.blank = false;
             console::release();
         }
@@ -287,6 +293,17 @@ fn panels_only(display: &Display<Node>) -> bool {
 }
 
 impl KmsScanout {
+    /// The guest presented a frame. The first after a still screen has the
+    /// next flush look at once: the blank read before the stillness has
+    /// drifted from the monitor's.
+    fn note_frame(&mut self) {
+        self.presented = true;
+        self.drawn = true;
+        if core::mem::take(&mut self.still) {
+            self.next_look = host::rdtsc();
+        }
+    }
+
     /// Follow a move of the lid's request ([`crate::engine::lid`],
     /// `--lid method`) on the display taken, as the guest's display
     /// sleep's power is applied ([`stela_boot_core::lid_panel::PanelPower`]):
@@ -392,6 +409,8 @@ impl KmsScanout {
             tsc_hz,
             reported: false,
             vblank_tsc: None,
+            drawn: false,
+            still: false,
             composition: composition::Composition::default(),
             panel: stela_boot_core::lid_panel::PanelPower::new(),
             last_backlight: None,
@@ -409,14 +428,17 @@ impl KmsScanout {
         self.looks = self.looks.wrapping_add(1);
         match &mut self.display {
             Some((name, display)) => {
-                // Linux's clock and the counter read together date the
-                // blank on the counter.
-                self.vblank_tsc = display.last_vblank_ns().and_then(|blank| {
-                    let (tsc, now) = (host::rdtsc(), client::now_ns());
-                    let age = u128::from(now.checked_sub(blank)?);
-                    let ticks = age * u128::from(self.tsc_hz) / 1_000_000_000;
-                    Some(tsc.saturating_sub(u64::try_from(ticks).ok()?))
-                });
+                self.still = !core::mem::take(&mut self.drawn);
+                if !self.still {
+                    // Linux's clock and the counter read together date the
+                    // blank on the counter.
+                    self.vblank_tsc = display.last_vblank_ns().and_then(|blank| {
+                        let (tsc, now) = (host::rdtsc(), client::now_ns());
+                        let age = u128::from(now.checked_sub(blank)?);
+                        let ticks = age * u128::from(self.tsc_hz) / 1_000_000_000;
+                        Some(tsc.saturating_sub(u64::try_from(ticks).ok()?))
+                    });
+                }
                 // A monitor connected under a closed lid, as a dock's: the
                 // display lights, so this look shows the picture there.
                 if self.panel.lid_dark() && display.external_waiting() {
