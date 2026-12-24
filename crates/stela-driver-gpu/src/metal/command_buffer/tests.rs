@@ -5062,7 +5062,8 @@ fn storage_draws_of_a_3d_plane_run_on_its_copy() {
 /// their interlock; `--gpu-order-blends` puts a barrier between each two.
 #[test]
 fn storage_draws_in_a_row_get_barriers_only_where_the_boot_asks() {
-    for (every, barriers) in [(false, 0), (true, 2)] {
+    // One follows what the pass loaded and one goes before what it stores.
+    for (every, barriers) in [(false, 2), (true, 4)] {
         let color = texture(PixelFormat::Rgba8Unorm);
         let mut resolver = MockResolver::default();
         let mut commands = CommandBuffer::new(FEATURES);
