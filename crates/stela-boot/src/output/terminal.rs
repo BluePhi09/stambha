@@ -223,14 +223,21 @@ impl core::fmt::Display for Callers {
 }
 
 /// The heap's first failed allocation and the heap it found, as a failure
-/// message names it.
-struct Failed(Option<stela_boot_core::heap::Failure>);
+/// message names it, and the last one where that is another: the first may
+/// be one its caller did without, as Linux's page arenas do.
+struct Failed(
+    Option<stela_boot_core::heap::Failure>,
+    Option<stela_boot_core::heap::Refused>,
+);
 
 /// The boot's first allocation that found no memory, for a stop that may
 /// have followed from it: C code that does not look for a null pointer
 /// faults on it. Nothing where every allocation was met.
 pub(crate) fn allocation_failure() -> impl core::fmt::Display {
-    Failed(crate::ALLOCATOR.first_failure())
+    Failed(
+        crate::ALLOCATOR.first_failure(),
+        crate::ALLOCATOR.last_failure(),
+    )
 }
 
 impl core::fmt::Display for Failed {
@@ -239,6 +246,11 @@ impl core::fmt::Display for Failed {
             return Ok(());
         };
         write!(f, "{failure}")?;
+        if let Some(last) = self.1
+            && (last.bytes, last.align) != (failure.bytes, failure.align)
+        {
+            write!(f, "{last}")?;
+        }
         // Linux's pages are held apart from the heap's own needs, to an
         // integrated GPU's share or to the plan's bound beside a discrete
         // GPU: what Linux held says whether the GPU's work was near its own
@@ -301,7 +313,7 @@ pub(crate) fn panic(info: &PanicInfo<'_>) -> ! {
         let callers = unsafe { Callers::at(stack) };
         // The port had the heap's whole report; the screen and the log
         // name the allocation that found no memory.
-        let failed = Failed(crate::ALLOCATOR.first_failure());
+        let failed = allocation_failure();
         match info.location() {
             Some(at) => super::fatal(format_args!(
                 "Stambha failed at {}:{}: {message}{failed} stack={callers}",
