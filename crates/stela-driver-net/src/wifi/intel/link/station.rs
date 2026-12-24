@@ -449,6 +449,60 @@ impl Client {
         self.keys.iter().all(|key| key.acknowledged)
     }
 
+    /// Authorizes the station's port on the PTK and, for each link, the
+    /// newest group key of its AP.
+    #[expect(
+        clippy::result_large_err,
+        reason = "preserve complete typed PCI and timing causes without allocating on recovery or refusal"
+    )]
+    fn authorize_keys(&mut self, context: &AssociationContext, epoch: u64) -> Result<(), Error> {
+        let ptk = self
+            .keys
+            .iter()
+            .find(|key| key.pairwise)
+            .ok_or(Error::Refused("no pairwise key"))?;
+        let links = self
+            .station
+            .on_air()
+            .map(|link| {
+                let gtk = self
+                    .keys
+                    .iter()
+                    .rev()
+                    .find(|key| !key.pairwise && key.ap == link.ap)
+                    .ok_or(Error::Refused("no group key"))?;
+                Ok((&ptk.slot, &gtk.slot))
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        if self.station.requires_protected_management() {
+            self.station
+                .authorize_protected_port(context, epoch, &links)
+        } else {
+            self.station.authorize_port(epoch, &links)
+        }
+        .map_err(Error::Station)
+    }
+
+    /// mac80211 keeps the AP's station authorized across a rekey; the station
+    /// layer authorizes one PTK and a GTK for each link, which newer keys
+    /// leave behind. Without this the frames under the first new group key
+    /// were refused, and with the second, which takes the first one's index,
+    /// all data was, both ways, on a link that still looked up (an AX201 on
+    /// an EliteBook 840 G7, 70 minutes into its start). The keeper installs a
+    /// key only from an authenticated handshake.
+    fn authorize_renewed_keys(&mut self) {
+        if !self.port_open || !self.keys_settled() {
+            return;
+        }
+        let (Some(epoch), Some(context)) = (self.station.association_epoch(), self.context.clone())
+        else {
+            return;
+        };
+        if self.authorize_keys(&context, epoch).is_err() {
+            self.unsupported("the port on the keys of a rekey");
+        }
+    }
+
     /// The way down finished.
     pub(super) fn left(&mut self) {
         self.left = true;
@@ -1051,6 +1105,7 @@ impl<Q: BootIo, B: BiosIo> Wifi<Q, B> {
                     .complete_install(*ticket, InstallOutcome::Accepted)
                     .map_err(Error::Key)?;
                 key.acknowledged = true;
+                client.authorize_renewed_keys();
             }
             Then::Authorized => {
                 client.port_open = true;
@@ -2748,32 +2803,7 @@ impl<Q: BootIo, B: BiosIo> Radio for Wifi<Q, B> {
             return Err(Error::Pending);
         }
         let context = client.context.clone().ok_or(Error::Refused("no context"))?;
-        let ptk = client
-            .keys
-            .iter()
-            .find(|key| key.pairwise)
-            .ok_or(Error::Refused("no pairwise key"))?;
-        let links = client
-            .station
-            .on_air()
-            .map(|link| {
-                let gtk = client
-                    .keys
-                    .iter()
-                    .rev()
-                    .find(|key| !key.pairwise && key.ap == link.ap)
-                    .ok_or(Error::Refused("no group key"))?;
-                Ok((&ptk.slot, &gtk.slot))
-            })
-            .collect::<Result<Vec<_>, Error>>()?;
-        if client.station.requires_protected_management() {
-            client
-                .station
-                .authorize_protected_port(&context, epoch, &links)
-        } else {
-            client.station.authorize_port(epoch, &links)
-        }
-        .map_err(Error::Station)?;
+        client.authorize_keys(&context, epoch)?;
         let stage = core::mem::replace(&mut self.stage, Stage::Moving);
         let Stage::Ready(mut queue) = stage else {
             self.stage = stage;
