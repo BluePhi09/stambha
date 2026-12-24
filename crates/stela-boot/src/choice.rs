@@ -32,8 +32,10 @@ use alloc::{format, string::String, vec::Vec};
 use core::time::Duration;
 use stela_boot_core::{
     chosen_disk::{Adopted, NotOffered, Stale, adopt},
+    festive::Snow,
     menu_page,
     options::{System, WIFI_PREFER, wifi_word},
+    paint::Area,
     wifi_hardware, wifi_page,
 };
 use stela_contracts::refuse;
@@ -56,6 +58,8 @@ const TICK: Duration = Duration::from_secs(1);
 /// starts without one: longer than a held key's repeat and a USB keyboard's
 /// polling, short enough not to be a wait.
 const GLANCE: Duration = Duration::from_millis(250);
+/// Between two steps of the holidays' snow.
+const FLURRY: Duration = Duration::from_millis(80);
 
 pub(crate) enum Press {
     Up,
@@ -79,6 +83,23 @@ pub(crate) enum Wait {
     Timeout,
     /// The console cannot be waited on.
     NoInput,
+}
+
+/// [`key`], with the snow over `canvas` falling a step every [`FLURRY`].
+fn key_in_the_snow(timeout: Option<Duration>, snow: &mut Snow, canvas: &mut Canvas) -> Wait {
+    let steps = timeout.map(|timeout| timeout.as_millis() / FLURRY.as_millis());
+    let mut step = 0;
+    loop {
+        match key(Some(FLURRY)) {
+            Wait::Timeout => step += 1,
+            ended => return ended,
+        }
+        if steps.is_some_and(|steps| step >= steps) {
+            return Wait::Timeout;
+        }
+        snow.fall(canvas);
+        canvas.show_pixels(snow.touched());
+    }
 }
 
 /// The next key, waiting up to `timeout` (forever with `None`).
@@ -614,8 +635,9 @@ impl<'a> Menu<'a> {
     }
 
     /// The tiles under the version, the chosen one lit, then the countdown
-    /// or a notice over the keys ([`menu_page`]).
-    fn draw(&self, canvas: &mut Canvas) {
+    /// or a notice over the keys ([`menu_page`]). Where the page has no
+    /// room for the holidays' snow.
+    fn draw(&self, canvas: &mut Canvas) -> Vec<Area> {
         let held = self.not_offered.map(NotOffered::screen).or(self.held);
         let status = match (self.notice, self.countdown, held) {
             (Some(notice), _, _) => Some(String::from(notice)),
@@ -628,16 +650,15 @@ impl<'a> Menu<'a> {
         };
         let lines: Vec<(String, u32)> = status.map(|line| (line, ui::WARN)).into_iter().collect();
         let tiles = self.tiles();
-        menu_page::draw(
-            canvas,
-            &menu_page::Page {
-                version: env!("CARGO_PKG_VERSION"),
-                tiles: &tiles,
-                selected: self.selected,
-                lines: &lines,
-                wifi_key: self.wifi_tile().is_some(),
-            },
-        );
+        let page = menu_page::Page {
+            version: env!("CARGO_PKG_VERSION"),
+            tiles: &tiles,
+            selected: self.selected,
+            lines: &lines,
+            wifi_key: self.wifi_tile().is_some(),
+        };
+        menu_page::draw(canvas, &page);
+        menu_page::snow_free(canvas, &page)
     }
 
     /// The chosen item; `None` without console input.
@@ -645,10 +666,19 @@ impl<'a> Menu<'a> {
         console::release();
         let (screen, font) = Framebuffer::from_firmware().zip(font::console())?;
         let mut canvas = Canvas::new(screen, font);
+        let mut snow = ui::festive().then(|| Snow::new(&canvas));
         loop {
-            self.draw(&mut canvas);
+            let free = self.draw(&mut canvas);
+            if let Some(snow) = &mut snow {
+                snow.page_drawn(&mut canvas, free);
+                snow.fall(&mut canvas);
+            }
             canvas.show();
-            let wait = key(self.countdown.map(|_| TICK));
+            let timeout = self.countdown.map(|_| TICK);
+            let wait = match &mut snow {
+                Some(snow) => key_in_the_snow(timeout, snow, &mut canvas),
+                None => key(timeout),
+            };
             if let Wait::Key(_) = wait {
                 self.countdown = None;
                 self.notice = None;
