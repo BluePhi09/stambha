@@ -881,9 +881,11 @@ impl<B: Backend, C: Compiler> Device<B, C> {
             for (index, color) in plan.color.iter().enumerate() {
                 let Some(color) = color else { continue };
                 let texture = self.texture_descriptor(color.view.texture)?;
-                if !texture
-                    .usage
-                    .contains(crate::metal::abi::TextureUsage::RENDER_TARGET)
+                // Unknown usage admits rendering, as the pass's plan does.
+                if !texture.usage.is_empty()
+                    && !texture
+                        .usage
+                        .contains(crate::metal::abi::TextureUsage::RENDER_TARGET)
                 {
                     continue;
                 }
