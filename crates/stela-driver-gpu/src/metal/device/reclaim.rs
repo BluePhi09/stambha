@@ -23,7 +23,9 @@
 //! of allocations a frame ahead of the GPU (Setup's Liquid Glass UI, which
 //! blurs full-screen RGBA16F targets) then waits for the frames it replaces
 //! rather than fails a WindowServer commit, which ends WindowServer. The
-//! share's and a test build's caps still refuse what they would not hold.
+//! share's and a test build's caps still refuse what they would not hold,
+//! as does the RAM a discrete GPU may take past its VRAM
+//! ([`share::spills`](crate::share::spills)).
 //! An allocation the wait saved leaves a note of its own
 //! ([`Device::note_saved`]).
 //!
@@ -244,11 +246,21 @@ impl<B: Backend, C: Compiler> Device<B, C> {
         made
     }
 
-    /// Whether neither a test build's cap nor the share refuses an
-    /// allocation of `bytes`, which adds what `growth` says to the
-    /// backend's memory.
+    /// Whether neither a test build's cap, nor the share, nor the RAM a
+    /// discrete GPU may take past its VRAM refuses an allocation of `bytes`,
+    /// which adds what `growth` says to the backend's memory.
     fn would_hold(&mut self, bytes: u64, growth: &impl Fn(&mut B) -> Result<u64>) -> bool {
-        !self.over_cap() && !self.share_refuses(bytes, growth)
+        !self.over_cap() && !self.share_refuses(bytes, growth) && !self.spill_refuses(bytes)
+    }
+
+    /// Whether an allocation of `bytes` would take more of this PC's RAM
+    /// past a discrete GPU's VRAM than the heap can give
+    /// ([`super::share::spills`]).
+    fn spill_refuses(&self, bytes: u64) -> bool {
+        self.spill.is_some_and(|free| {
+            let vram = self.capabilities.recommended_max_working_set_size;
+            super::share::spills(self.own_bytes(), bytes, vram, free())
+        })
     }
 
     /// Whether the share is counted in what the backend holds of the
@@ -403,8 +415,22 @@ impl<B: Backend, C: Compiler> Device<B, C> {
                 }
                 text
             }
-            None => String::new(),
+            None => match self.spill {
+                Some(free) => format!(
+                    "; past its VRAM the GPU may take {}M more of this PC's RAM",
+                    free() >> 20
+                ),
+                None => String::new(),
+            },
         }
+    }
+
+    /// Ties the device to what the heap can give past its VRAM of `vram`
+    /// bytes, as the platform's probe does a discrete GPU's.
+    #[cfg(test)]
+    pub(crate) fn spill_memory(&mut self, vram: u64, probe: super::share::SpillProbe) {
+        self.capabilities.recommended_max_working_set_size = vram;
+        self.spill = Some(probe);
     }
 
     /// Ties the device to a share with `probe`, as the platform's does.
@@ -455,10 +481,10 @@ impl<B: Backend, C: Compiler> Device<B, C> {
         self.trim_recycled(0, 0)?;
         let chunks = self.drop_free_chunks();
         let released = self.destroy_released();
-        // A refusal at the share never gets to the backend allocator's
-        // own empty-block retry. Let the share see any pages returned,
+        // A refusal at the share or past VRAM never gets to the backend's
+        // own empty-block retry. Let the probe see any pages returned,
         // without presuming a driver free returned them synchronously.
-        let blocks = if self.share.is_some() && !self.lost {
+        let blocks = if (self.share.is_some() || self.spill.is_some()) && !self.lost {
             self.backend.trim_spare_blocks()
         } else {
             0

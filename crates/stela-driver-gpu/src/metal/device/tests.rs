@@ -4104,6 +4104,47 @@ fn a_device_on_a_share_refuses_what_the_share_would_not_hold() {
         .unwrap();
 }
 
+/// A discrete GPU's device whose VRAM is full takes this PC's RAM only as
+/// far as the heap can give it: past that it frees the textures it keeps
+/// for reuse, and then refuses, where an MX550 filled the heap and Stela
+/// stopped. What its VRAM holds, and guest RAM it imports, never ask.
+#[test]
+fn a_discrete_gpus_device_takes_past_its_vram_only_what_the_heap_can_give() {
+    use core::sync::atomic::{AtomicU64, Ordering};
+    static FREE: AtomicU64 = AtomicU64::new(0);
+    let private = options(StorageMode::Private);
+    let mut device = device_on(MockBackend::new());
+    device.spill_memory(256 << 20, || FREE.load(Ordering::Relaxed));
+    let large = TextureDescriptor {
+        width: 4096,
+        height: 4096,
+        ..texture(PixelFormat::Rgba8Unorm, TextureUsage::SHADER_READ)
+    };
+    // The VRAM's 256M, with nothing of the heap free.
+    let first = device.new_texture(&large).unwrap();
+    for _ in 0..3 {
+        device.new_buffer(64 << 20, private).unwrap();
+    }
+    assert_eq!(device.memory().out_of_memory, 0);
+    assert_eq!(
+        device.new_buffer(64 << 20, private).err(),
+        Some(Error::OutOfMemory)
+    );
+    let note = device.take_memory_note().unwrap();
+    assert!(
+        note.ends_with("; past its VRAM the GPU may take 0M more of this PC's RAM"),
+        "{note}"
+    );
+    // A texture kept for reuse makes the room.
+    device.destroy_texture(first).unwrap();
+    assert_eq!(device.memory().recycled.bytes, 64 << 20);
+    device.new_buffer(64 << 20, private).unwrap();
+    assert_eq!(device.memory().recycled.bytes, 0);
+    // With the heap's room the device goes past its VRAM, as before.
+    FREE.store(64 << 20, Ordering::Relaxed);
+    device.new_buffer(64 << 20, private).unwrap();
+}
+
 /// butler.nn's 8 GB PC as its wallpaper was refused (1598 s): Linux at 1196
 /// of 1414 MiB. The estimate refuses 38 MiB more; counted exactly it is
 /// made. With the share nearly full a buffer that fits a free place of the

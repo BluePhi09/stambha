@@ -223,12 +223,48 @@ pub fn probe() -> Option<Probe> {
 /// memory, as Vulkan's device type says of it), under `probe`: only such a
 /// GPU takes its memory from the share. A discrete GPU beside an integrated
 /// one (a laptop's NVIDIA or AMD GPU beside its AMD or Intel graphics) works
-/// in its VRAM and is never budgeted by the share, nor told it.
+/// in its VRAM and is never budgeted by the share, nor told it; what it
+/// takes past its VRAM is held to what the heap can give ([`spills`]).
 pub fn budget(probe: Option<Probe>, unified: bool) -> Option<Budget> {
     probe.filter(|_| unified).map(|probe| Budget {
         tight: low_memory(),
         ..Budget::new(probe)
     })
+}
+
+/// What a discrete GPU may still take of this PC's RAM: the bytes the
+/// platform's heap can give Linux's pages and keep what its own work needs.
+pub type SpillProbe = fn() -> u64;
+
+static SPILL_PROBE: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
+
+/// Sets what a discrete GPU's device asks before it takes more than its
+/// VRAM holds, which the platform sets before the device opens.
+pub fn set_spill_probe(probe: SpillProbe) {
+    SPILL_PROBE.store(probe as *mut (), Ordering::Release);
+}
+
+/// The platform's probe for a device whose GPU is not `unified`
+/// ([`budget`]), when one was set: an integrated GPU has its share.
+pub fn spill_probe(unified: bool) -> Option<SpillProbe> {
+    let probe = SPILL_PROBE.load(Ordering::Acquire);
+    // SAFETY: only `set_spill_probe` stores here, a function of this type.
+    (!unified && !probe.is_null())
+        .then(|| unsafe { core::mem::transmute::<*mut (), SpillProbe>(probe) })
+}
+
+/// Whether a discrete GPU's allocation of `request` bytes must be refused,
+/// its device holding `own` bytes, imported guest RAM aside, its VRAM
+/// holding `vram` and this PC's RAM having `free` left for the rest.
+///
+/// What VRAM does not hold the kernel driver moves to system memory, whose
+/// pages are the heap's. A GeForce MX550 (2 GB) drawing Setup on a 3840x2400
+/// panel held 4.5 GiB, and the heap of 4690 MiB ran out with nothing refused:
+/// the next allocation of Stela's own stopped the PC. An allocation VRAM
+/// holds is never refused here.
+pub fn spills(own: u64, request: u64, vram: u64, free: u64) -> bool {
+    let past = own.saturating_add(request).saturating_sub(vram);
+    past.min(request) > free
 }
 
 /// The share kept free of allocations: a sixteenth, at least 64 MiB, for
@@ -311,6 +347,23 @@ mod tests {
         assert_eq!((unified.probe)(), state());
         assert!(unified.base.is_none());
         assert!(budget(None, true).is_none());
+    }
+
+    /// unknown001723's MX550: 1843 MiB of VRAM to work in, 4390 MiB held
+    /// and 304 MiB of the heap free, less than the 512 it keeps, where the
+    /// next full-screen RGBA16F target was made and the heap ran out.
+    #[test]
+    fn a_discrete_gpu_takes_past_its_vram_only_what_the_heap_can_give() {
+        let target = 3840 * 2400 * 8;
+        assert!(spills(4390 * MIB, target, 1843 * MIB, 0));
+        assert!(!spills(4390 * MIB, target, 1843 * MIB, 512 * MIB));
+        // What VRAM holds asks nothing of the heap, however full it is.
+        assert!(!spills(1000 * MIB, target, 1843 * MIB, 0));
+        // Only the part past VRAM is the heap's.
+        assert!(!spills(1800 * MIB, 64 * MIB, 1843 * MIB, 21 * MIB));
+        assert!(spills(1800 * MIB, 64 * MIB, 1843 * MIB, 20 * MIB));
+        // Nothing asked takes nothing.
+        assert!(!spills(4390 * MIB, 0, 1843 * MIB, 0));
     }
 
     #[test]

@@ -241,7 +241,23 @@ pub(crate) fn set_gpu_share(share: u64, pages: u64, held: bool, heap: u64) {
     GPU_PAGES_HELD.store(held, core::sync::atomic::Ordering::Relaxed);
     HEAP_BYTES.store(heap, core::sync::atomic::Ordering::Relaxed);
     #[cfg(feature = "nvk")]
-    stela_drivers::gpu::metal::device::share::set_probe(share_state);
+    {
+        stela_drivers::gpu::metal::device::share::set_probe(share_state);
+        stela_drivers::gpu::metal::device::share::set_spill_probe(spill_room);
+    }
+}
+
+/// What a discrete GPU that draws may still take of the heap past its VRAM:
+/// the free runs of Linux's page arenas, and the heap's room past what it
+/// keeps for the engine's own spikes, an eighth of a heap too small for the
+/// whole reserve.
+#[cfg(feature = "nvk")]
+fn spill_room() -> u64 {
+    let runs = SOURCE.run_usage();
+    let idle = runs.arena_bytes.saturating_sub(runs.used) as u64;
+    let keep = stela_boot_core::host_memory::SPIKE_RESERVE
+        .min(HEAP_BYTES.load(core::sync::atomic::Ordering::Relaxed) / 8);
+    idle.saturating_add((crate::ALLOCATOR.room() as u64).saturating_sub(keep))
 }
 
 /// Keeps `bytes` of Linux's page arenas as arenas once made
