@@ -547,6 +547,40 @@ fn a_window_another_root_bridge_declares_too_is_used_last_and_around_its_bars() 
     );
 }
 
+/// A GPU's BAR at 2 GiB, below a root port that forwards 32 MiB, counted as
+/// 2 GiB and left a controller beside the port no room below 4 GiB.
+#[test]
+fn a_bar_below_a_bridge_takes_no_more_than_the_bridge_forwards() {
+    let port = BridgeWindows {
+        memory: Some(0x8000_0000..0x8200_0000),
+        prefetchable: Some(0x60_0000_0000..0x64_0000_0000),
+    };
+    let extent = assigned_extent(0x8000_0000).unwrap();
+    assert_eq!(extent, 0x8000_0000..0x1_0000_0000);
+    let cut = behind(&extent, &port);
+    assert_eq!(cut, 0x8000_0000..0x8200_0000);
+    let own = 0x8000_0000..0xc000_0000;
+    let window = core::slice::from_ref(&own);
+    assert_eq!(
+        place(window, &[extent], NARROW),
+        Err(Refusal::NoRoom(0x1000))
+    );
+    assert_eq!(place(window, &[cut], NARROW), Ok(0x8200_0000..0x8200_1000));
+    // Its 16 GiB prefetchable BAR, in the other window.
+    let extent = assigned_extent(0x60_0000_0000).unwrap();
+    assert_eq!(behind(&extent, &port), 0x60_0000_0000..0x64_0000_0000);
+    // A smaller extent, one outside the windows and one below a bridge that
+    // opens none stay as they are.
+    for (base, port) in [
+        (0x8010_0000, &port),
+        (0xa000_0000, &port),
+        (0x8000_0000, &BridgeWindows::default()),
+    ] {
+        let extent = assigned_extent(base).unwrap();
+        assert_eq!(behind(&extent, port), extent);
+    }
+}
+
 #[test]
 fn a_bar_outside_every_window_keeps_its_whole_extent() {
     let windows = [0x9000_0000..0xa000_0000];

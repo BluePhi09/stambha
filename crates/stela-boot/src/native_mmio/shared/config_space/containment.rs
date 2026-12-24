@@ -342,7 +342,8 @@ impl<'a> ContainedPci<'a> {
 pub(crate) struct FabricMemory {
     /// The windows of the bridges not above the function.
     pub(crate) claimed: Vec<core::ops::Range<u64>>,
-    /// The extents of the BARs and ROMs under its root bridge.
+    /// The extents of the BARs and ROMs under its root bridge, each no
+    /// larger than the bridges above it forward ([`placement::behind`]).
     pub(crate) beside: Vec<core::ops::Range<u64>>,
     /// Those under every other root bridge.
     pub(crate) elsewhere: Vec<core::ops::Range<u64>>,
@@ -405,7 +406,22 @@ impl Source {
             let words = slot.words.ok_or_else(|| {
                 alloc::format!("the PCI census could not read {}'s BARs", slot.address)
             })?;
-            let (claims, windows) = placement::decoded(&words, slot.header.bridge.is_some());
+            let (mut claims, windows) = placement::decoded(&words, slot.header.bridge.is_some());
+            // A BAR's alignment alone may allow it far more than the
+            // bridges above it forward.
+            let mut route = slot.route;
+            while let topology::Parent::Bridge(bridge) = route {
+                let bridge = find(bridge)?;
+                let words = bridge.words.ok_or_else(|| {
+                    alloc::format!("the PCI census could not read {}'s BARs", bridge.address)
+                })?;
+                if let (_, Some(forwarded)) = placement::decoded(&words, true) {
+                    for claim in &mut claims {
+                        *claim = placement::behind(claim, &forwarded);
+                    }
+                }
+                route = bridge.route;
+            }
             if root_bus(slot)? == bus {
                 beside.extend(claims);
             } else {

@@ -232,7 +232,7 @@ pub fn assigned_extent(base: u64) -> Option<Range<u64>> {
 }
 
 /// `extent` ([`assigned_extent`]) cut to what the window of `windows` its
-/// base lies in can hold: a BAR decodes nothing its root bridge does not
+/// base lies in can hold: a BAR decodes nothing a bridge above it does not
 /// forward, so its size is at most the largest power of two that fits
 /// between its base and the window's end. `windows` are sorted and joined.
 /// A base outside every window keeps its whole extent.
@@ -247,6 +247,14 @@ fn held(extent: &Range<u64>, windows: &[Range<u64>]) -> Range<u64> {
     }
 }
 
+/// `extent` ([`assigned_extent`]) of a BAR below a bridge with `windows`,
+/// cut to what the window its base lies in can hold ([`held`]): the bridge
+/// forwards it nothing more. A base outside them, as one below a bridge
+/// that decodes subtractively may be, keeps its whole extent.
+pub fn behind(extent: &Range<u64>, windows: &BridgeWindows) -> Range<u64> {
+    held(extent, &merged(&windows.ranges().collect::<Vec<_>>()))
+}
+
 /// Everything a placement goes around, by how surely each range is taken.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Claims {
@@ -254,7 +262,7 @@ pub struct Claims {
     /// bridge windows and spans already reserved.
     pub exact: Vec<Range<u64>>,
     /// The extents ([`assigned_extent`]) of the BARs under the function's
-    /// own root bridge.
+    /// own root bridge, each cut by the bridges above it ([`behind`]).
     pub beside: Vec<Range<u64>>,
     /// The extents of the BARs under every other root bridge.
     pub elsewhere: Vec<Range<u64>>,
