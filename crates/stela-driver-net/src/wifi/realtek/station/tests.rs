@@ -1597,14 +1597,18 @@ fn the_links_beacons_leave_its_record_as_old_as_the_last_scan() {
 #[test]
 fn an_ap_asked_while_it_changes_channel_keeps_its_time_to_answer() {
     let (mut wifi, model) = connected();
-    wifi.radio_mut().doubt(CLOCK.now_us());
+    let asked = CLOCK.now_us();
+    wifi.radio_mut().following.as_mut().unwrap().ask(asked);
     // Channel Switch Announcement: channel 6 in 200 beacons.
     let mut announcing = beacon(1);
     announcing.extend([37, 3, 0, 6, 200]);
     model.0.borrow_mut().hear(announcing, false);
     pass(&mut wifi, &model, 300);
-    let until = wifi.radio().following.as_ref().unwrap().asked_until();
-    assert!(until.is_some_and(|until| until > CLOCK.now_us()));
+    let now = CLOCK.now_us();
+    assert!(now > asked + 1_000_000);
+    let following = wifi.radio().following.as_ref().unwrap();
+    let until = following.asked_until().expect("the question still stands");
+    assert!(until > now, "{until} is past at {now}");
 }
 
 // The journeys above on an RTL8821C: each of the station's calls also runs

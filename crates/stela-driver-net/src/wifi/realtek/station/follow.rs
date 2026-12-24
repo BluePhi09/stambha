@@ -145,6 +145,17 @@ impl Following {
         self.watch.silent()
     }
 
+    /// Ask the AP from `now` on, as [`Wifi::doubt`] does under PMF.
+    #[cfg(test)]
+    pub(super) fn ask(&mut self, now: u64) {
+        self.query = Some(Query {
+            first: 0,
+            sent: 0,
+            next: now,
+            until: now + QUERY_US,
+        });
+    }
+
     /// Until when the AP may answer, where it was asked.
     #[cfg(test)]
     pub(super) fn asked_until(&self) -> Option<u64> {
