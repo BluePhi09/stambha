@@ -4010,6 +4010,14 @@ fn start_devices(
             stela_drivers::gpu::metal::capabilities::set_strict_families(
                 options.gpu_strict_families,
             );
+            #[cfg(feature = "nvk")]
+            stela_drivers::gpu::metal::capabilities::set_ordered_blends(options.gpu_order_blends);
+            if options.gpu_order_blends {
+                output::arguments(format_args!(
+                    "GPU BLENDS ordered with barriers ({})\n",
+                    stela_boot_core::options::GPU_ORDER_BLENDS
+                ));
+            }
             if options.gpu_strict_families {
                 output::arguments(format_args!(
                     "GPU FAMILIES strict ({}): a GPU without multisampled storage images stays \

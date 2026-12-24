@@ -839,6 +839,19 @@ pub fn strict_families() -> bool {
     STRICT_FAMILIES.load(core::sync::atomic::Ordering::Relaxed)
 }
 
+/// Whether draws that read one attachment through storage are ordered with a
+/// barrier each, not by their interlock alone ([`set_ordered_blends`]).
+static ORDERED_BLENDS: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Says once, before any device exists, whether such draws get a barrier.
+pub fn set_ordered_blends(ordered: bool) {
+    ORDERED_BLENDS.store(ordered, core::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn ordered_blends() -> bool {
+    ORDERED_BLENDS.load(core::sync::atomic::Ordering::Relaxed)
+}
+
 /// The boot option that keeps a device without multisampled storage images
 /// out of Apple4 ([`set_strict_families`]).
 pub const STRICT_FAMILIES_OPTION: &str = "--gpu-strict-families";

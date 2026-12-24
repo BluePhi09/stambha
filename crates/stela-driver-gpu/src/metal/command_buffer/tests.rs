@@ -5058,6 +5058,37 @@ fn storage_draws_of_a_3d_plane_run_on_its_copy() {
     assert_eq!((back.src_offset, back.dst_offset), ([0; 3], [0, 0, 2]));
 }
 
+/// Draws that read one attachment through storage follow each other through
+/// their interlock; `--gpu-order-blends` puts a barrier between each two.
+#[test]
+fn storage_draws_in_a_row_get_barriers_only_where_the_boot_asks() {
+    for (every, barriers) in [(false, 0), (true, 2)] {
+        let color = texture(PixelFormat::Rgba8Unorm);
+        let mut resolver = MockResolver::default();
+        let mut commands = CommandBuffer::new(FEATURES);
+        commands
+            .begin_render(
+                &mut resolver,
+                pass(&color, StoreAction::Store, false),
+                None,
+                Vec::new(),
+            )
+            .unwrap();
+        for _ in 0..3 {
+            commands.order_paths(1, 0, every).unwrap();
+        }
+        commands.end_encoding(&mut resolver).unwrap();
+        let recording = commit(commands, &mut resolver, (Semaphore(1), 1));
+        let found = recording
+            .segments
+            .iter()
+            .flat_map(|segment| &segment.commands)
+            .filter(|command| matches!(command, Command::RegionBarrier(_)))
+            .count();
+        assert_eq!(found, barriers, "every={every}");
+    }
+}
+
 /// A set call that binds the value already bound keeps the uploaded table;
 /// any changed value, offset-only changes included, makes it upload again,
 /// and a new encoder's empty bindings always upload.

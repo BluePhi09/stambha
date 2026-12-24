@@ -630,6 +630,16 @@ fn scanout_mirror_round_trips() {
 }
 
 #[test]
+fn ordered_blends_round_trip_and_are_off_unless_written() {
+    let plain = round_trip("--system");
+    assert!(!plain.gpu_order_blends);
+    assert!(!plain.to_string().contains(GPU_ORDER_BLENDS));
+    let ordered = round_trip(&format!("--system {GPU_ORDER_BLENDS}"));
+    assert!(ordered.gpu_order_blends);
+    assert!(ordered.to_string().contains(GPU_ORDER_BLENDS));
+}
+
+#[test]
 fn strict_gpu_families_round_trip_and_are_off_unless_written() {
     let plain = round_trip("--system");
     assert!(!plain.gpu_strict_families);

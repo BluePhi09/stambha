@@ -397,6 +397,13 @@ impl AsusMode {
 /// names, where `firmware` keeps it.
 pub const GPU_ASPM: &str = "--gpu-aspm";
 
+/// Puts a barrier between two draws of one pass that both read the same
+/// color attachment through storage (`--gpu-order-blends`), where they
+/// otherwise follow each other through the fragment shader interlock alone.
+/// It tells whether the interlock leaves the dark corners of issue #138, and
+/// costs GPU time in every blended draw, so it is off unless written.
+pub const GPU_ORDER_BLENDS: &str = "--gpu-order-blends";
+
 /// Keeps a GPU without multisampled storage images (Intel's, under ANV)
 /// out of Metal's Apple4 family, as before test 6
 /// (`--gpu-strict-families`). Without it such a GPU claims Apple4 and
@@ -815,6 +822,9 @@ pub struct System {
     /// Keep the newest presented frame in host memory for a debugger to read:
     /// a passed-through GPU's picture otherwise leaves only through its port.
     pub scanout_mirror: bool,
+    /// Order draws that read one attachment through storage with barriers
+    /// ([`GPU_ORDER_BLENDS`]).
+    pub gpu_order_blends: bool,
     /// Keep a GPU without multisampled storage images out of Apple4
     /// ([`GPU_STRICT_FAMILIES`]).
     pub gpu_strict_families: bool,
@@ -1177,6 +1187,7 @@ impl Default for System {
             single_user: false,
             bundle_repair: false,
             scanout_mirror: false,
+            gpu_order_blends: false,
             gpu_strict_families: false,
             intel_ccs: false,
             nvme_apst_off: false,
@@ -1865,6 +1876,7 @@ impl fmt::Display for System {
         line.flag(SINGLE_USER, self.single_user)?;
         line.flag(boot_selection::BUNDLE_REPAIR_OPTION, self.bundle_repair)?;
         line.flag(SCANOUT_MIRROR, self.scanout_mirror)?;
+        line.flag(GPU_ORDER_BLENDS, self.gpu_order_blends)?;
         line.flag(GPU_STRICT_FAMILIES, self.gpu_strict_families)?;
         line.flag(INTEL_CCS, self.intel_ccs)?;
         line.flag(NVME_APST_OFF, self.nvme_apst_off)?;

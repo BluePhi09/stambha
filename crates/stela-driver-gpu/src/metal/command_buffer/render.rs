@@ -2452,11 +2452,22 @@ impl CommandBuffer {
     /// Orders a draw that accesses the `storage` attachments as storage
     /// and writes the `blended` ones through the blend unit.
     pub(super) fn order_attachment_paths(&mut self, storage: u32, blended: u32) -> Result<()> {
+        self.order_paths(
+            storage,
+            blended,
+            crate::metal::capabilities::ordered_blends(),
+        )
+    }
+
+    /// [`Self::order_attachment_paths`], with a barrier between two draws of
+    /// the storage path too if `every`: not left to their interlock.
+    pub(super) fn order_paths(&mut self, storage: u32, blended: u32, every: bool) -> Result<()> {
         let render = render(&mut self.encoder)?;
         let blended = blended & !storage;
         let waits = (0..MAX_COLOR_ATTACHMENTS).any(|index| {
             let path = render.attachment_paths[index];
-            storage & 1 << index != 0 && path == AttachmentPath::Blend
+            storage & 1 << index != 0
+                && (path == AttachmentPath::Blend || every && path == AttachmentPath::Storage)
                 || blended & 1 << index != 0 && path == AttachmentPath::Storage
         });
         if waits {
