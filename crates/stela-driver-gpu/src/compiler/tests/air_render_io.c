@@ -90,6 +90,23 @@ static const char *narrow_indices =
    "!42 = !{i32 2, !\"air.vertex_input\", !\"air.location_index\", i32 2, i32 1,"
    " !\"air.arg_type_name\", !\"ushort\", !\"air.arg_name\", !\"v\"}\n";
 
+/* A vertex function of several blocks, whose return lies past its first, as
+ * VFX.framework's custom_mesh_vert and particle_quad_vert are. */
+static const char *looping =
+   "define <4 x float> @vertex(<4 x float> %p) {\n"
+   "entry:\n%n = extractelement <4 x float> %p, i32 0\nbr label %loop\n"
+   "loop:\n%i = phi float [ 0.0, %entry ], [ %j, %loop ]\n"
+   "%q = phi <4 x float> [ %p, %entry ], [ %r, %loop ]\n"
+   "%j = fadd float %i, 1.0\n%r = fadd <4 x float> %q, %p\n"
+   "%again = fcmp olt float %j, %n\nbr i1 %again, label %loop, label %done\n"
+   "done:\nret <4 x float> %r\n}\n"
+   "!air.vertex = !{!2}\n"
+   "!2 = !{ptr @vertex, !3, !4}\n!3 = !{!30}\n"
+   "!30 = !{!\"air.position\", !\"air.arg_type_name\", !\"float4\", !\"air.arg_name\", !\"position\"}\n"
+   "!4 = !{!40}\n"
+   "!40 = !{i32 0, !\"air.vertex_input\", !\"air.location_index\", i32 0, i32 1,"
+   " !\"air.arg_type_name\", !\"float4\", !\"air.arg_name\", !\"p\"}\n";
+
 /* A vertex function writing only its position, for amplification. */
 static const char *position_only =
    "define <4 x float> @vertex(<4 x float> %p) {\nret <4 x float> %p\n}\n"
@@ -293,6 +310,14 @@ vertex_functions_fetch_attributes_and_write_builtins(void)
    assert(shader);
    assert(typed(variable(shader, nir_var_shader_out, VARYING_SLOT_LAYER, 0), GLSL_TYPE_INT, 1));
    assert(typed(variable(shader, nir_var_shader_out, VARYING_SLOT_VIEWPORT, 0), GLSL_TYPE_INT, 1));
+   ralloc_free(shader);
+   /* Its mapping loads in the prelude, whatever blocks follow: loaded at a
+    * return, Weather's particle meshes were refused (#139). */
+   shader = translate(looping, STELA_AIR_VERTEX, true, &error);
+   if (!shader)
+      fprintf(stderr, "looping: %u %s\n", error.kind, error.detail);
+   assert(shader && view_mapping_loads(shader) == 1);
+   assert(typed(variable(shader, nir_var_shader_out, VARYING_SLOT_LAYER, 0), GLSL_TYPE_INT, 1));
    ralloc_free(shader);
    shader = translate(position_only, STELA_AIR_VERTEX, true, &error);
    assert(shader && view_mapping_loads(shader) == 1);
