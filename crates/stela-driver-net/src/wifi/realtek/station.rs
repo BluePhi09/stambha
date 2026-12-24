@@ -1985,6 +1985,14 @@ impl<D: Device> Rtl8822c<D> {
         }
     }
 
+    /// When the AP `bssid`'s record was last heard.
+    fn heard_at(&mut self, bssid: Mac) -> Option<&mut u64> {
+        self.observed
+            .iter_mut()
+            .find(|heard| heard.observation.bss().bssid == bssid)
+            .map(|heard| &mut heard.at)
+    }
+
     fn management_frame(&mut self, frame: Mpdu, now: u64) -> Result<(), Error> {
         let header = *frame.header();
         // What is heard outside a scan matters only of the associated AP.

@@ -1569,6 +1569,44 @@ fn a_deauthentication_clears_the_port_and_the_cam() {
     assert!(air.commands.contains(&commands::media_status(0, false)));
 }
 
+/// Let `looks` of 5 ms pass on `wifi`.
+fn pass(wifi: &mut Wifi<Model>, model: &Model, looks: u32) {
+    for _ in 0..looks {
+        wifi.carrier();
+        model.0.borrow_mut().serve();
+        crate::test_clock::advance(CLOCK, 5_000);
+    }
+}
+
+/// A radio that does not return at once chooses by signal alone, so an AP
+/// that is gone must leave the list with the first scan after the link.
+#[test]
+fn the_links_beacons_leave_its_record_as_old_as_the_last_scan() {
+    let (mut wifi, model) = connected();
+    let scanned = *wifi.radio_mut().heard_at(Mac(AP)).unwrap();
+    for _ in 0..40 {
+        model.0.borrow_mut().hear(beacon(1), false);
+        pass(&mut wifi, &model, 200);
+    }
+    assert!(wifi.carrier());
+    assert_eq!(*wifi.radio_mut().heard_at(Mac(AP)).unwrap(), scanned);
+}
+
+/// Nothing goes out while the link waits for its AP's new channel, so the
+/// AP's second to answer an SA Query does not run.
+#[test]
+fn an_ap_asked_while_it_changes_channel_keeps_its_time_to_answer() {
+    let (mut wifi, model) = connected();
+    wifi.radio_mut().doubt(CLOCK.now_us());
+    // Channel Switch Announcement: channel 6 in 200 beacons.
+    let mut announcing = beacon(1);
+    announcing.extend([37, 3, 0, 6, 200]);
+    model.0.borrow_mut().hear(announcing, false);
+    pass(&mut wifi, &model, 300);
+    let until = wifi.radio().following.as_ref().unwrap().asked_until();
+    assert!(until.is_some_and(|until| until > CLOCK.now_us()));
+}
+
 // The journeys above on an RTL8821C: each of the station's calls also runs
 // on the chip's registers, its frames go out through the transmit rings and
 // come in through the receive ring with the RTL8821C's PHY status, and each

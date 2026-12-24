@@ -145,6 +145,12 @@ impl Following {
         self.watch.silent()
     }
 
+    /// Until when the AP may answer, where it was asked.
+    #[cfg(test)]
+    pub(super) fn asked_until(&self) -> Option<u64> {
+        self.query.map(|query| query.until)
+    }
+
     /// `ewma_beacon_signal_add`: each beacon counts for a quarter.
     fn weigh(&mut self, signal_dbm: i8) -> i8 {
         let heard = i32::from(signal_dbm) * 16;
@@ -261,7 +267,17 @@ impl<D: Device> Rtl8822c<D> {
         if let Some(following) = &mut self.following {
             bss.signal_dbm = bss.signal_dbm.map(|signal| following.weigh(signal));
         }
+        // The link's beacons do not keep the record past a scan's expiry: a
+        // radio that does not return at once would choose an AP that is gone.
+        let bssid = bss.bssid;
+        let scanned = self.heard_at(bssid).map(|at| *at);
         self.hear(bss, now);
+        if !D::RETURNS_AT_ONCE
+            && let Some(scanned) = scanned
+            && let Some(at) = self.heard_at(bssid)
+        {
+            *at = scanned;
+        }
     }
 
     /// What `ieee80211_sta_process_chanswitch` makes of an announcement on
@@ -334,6 +350,13 @@ impl<D: Device> Rtl8822c<D> {
         }
         if core::mem::take(&mut following.watch.dropped) {
             return self.lose();
+        }
+        // Nothing asked can be sent or answered while the link moves.
+        if (following.watch.moving() || following.watch.silent())
+            && let Some(query) = &mut following.query
+        {
+            query.next = now;
+            query.until = now + QUERY_US;
         }
         if let Some(active) = &mut following.watch.switch
             && active.progress == Progress::Announced
