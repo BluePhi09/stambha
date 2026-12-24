@@ -2793,10 +2793,6 @@ impl<Q: BootIo, B: BiosIo> Radio for Wifi<Q, B> {
         Ok(installed)
     }
 
-    #[expect(
-        clippy::result_large_err,
-        reason = "preserve complete typed PCI and timing causes without allocating on recovery or refusal"
-    )]
     fn authorize_port(&mut self, epoch: u64) -> Result<(), Error> {
         let client = &mut self.client;
         if !client.keys_settled() || !client.idle() {
