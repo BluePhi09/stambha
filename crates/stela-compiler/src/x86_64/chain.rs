@@ -433,8 +433,8 @@ pub struct ChainControl {
     /// What paired frames did ([`PairCount`]): native code's counts, which
     /// only grow.
     pub pairs: [u64; PAIR_COUNTS],
-    /// Advanced by every native write of `contexts` (a transition's
-    /// commit), and never lowered: as the retire epoch only grows too,
+    /// Advanced by every native write of `contexts` (a transition's commit
+    /// and a TTBR0 switch), and never lowered: as the retire epoch only grows too,
     /// their sum, which a paired frame holds, is unchanged only while both
     /// are. The engine's own writes of `contexts` come between native runs,
     /// which keep no frames.
@@ -3446,10 +3446,10 @@ pub(crate) fn paired_call(
 /// in the frame's contexts, so any return to that address with no context
 /// moved in the same native run may take it, whichever call pushed it:
 /// in one run the PE's ITLB changes only by contexts (a native SVC, ERET
-/// or exception entry loads another state's and advances the moves, even
-/// back to the frame's), and a TLBI, a TTBR or
-/// translation control write and every fill leave native code, which
-/// discards the frames. A block retired meanwhile, by any PE, advances
+/// or exception entry loads another state's, and a native TTBR0 switch
+/// another address space's, each advancing the moves, even back to the
+/// frame's), and a TLBI, any other TTBR or translation control write and
+/// every fill leave native code, which discards the frames. A block retired meanwhile, by any PE, advances
 /// the epoch, which every frame of the run then fails, so a return never
 /// enters a retired block's continuation through its frame.
 #[cfg(all(test, target_arch = "x86_64", target_os = "linux"))]
